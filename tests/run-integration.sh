@@ -22,6 +22,7 @@ docker run --detach --name "$name" --privileged --cgroupns=host \
     --volume /sys/fs/cgroup:/sys/fs/cgroup:rw \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec \
     --volume "$PWD:/repo:ro" --env GLPI_TEST_CONTAINER=1 \
+    --env GLPI_GITHUB_TOKEN \
     --env "GLPI_VERSION=$release" "$image" >/dev/null
 
 for _ in {1..30}; do

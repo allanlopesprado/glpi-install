@@ -17,8 +17,9 @@ DB_NAME=${GLPI_DB_NAME:-glpi}
 DB_USER=${GLPI_DB_USER:-glpi}
 DB_PASSWORD=${GLPI_DB_PASSWORD:-}
 ADMIN_PASSWORD=${GLPI_ADMIN_PASSWORD:-}
-unset GLPI_DB_PASSWORD GLPI_ADMIN_PASSWORD
-export -n DB_PASSWORD ADMIN_PASSWORD
+RELEASE_TOKEN=${GLPI_GITHUB_TOKEN:-}
+unset GLPI_DB_PASSWORD GLPI_ADMIN_PASSWORD GLPI_GITHUB_TOKEN
+export -n DB_PASSWORD ADMIN_PASSWORD RELEASE_TOKEN
 REQUESTED_VERSION=${GLPI_VERSION:-latest}
 TLS_MODE=${GLPI_TLS_MODE:-self-signed}
 STATE_DIR=/var/lib/glpi-installer
@@ -39,8 +40,8 @@ cleanup() {
     local rc=$?
     trap - EXIT
     [[ -z "$TMP_DIR" ]] || rm -rf -- "$TMP_DIR"
-    unset DB_PASSWORD ADMIN_PASSWORD GLPI_DB_PASSWORD GLPI_ADMIN_PASSWORD
-    if (( rc != 0 && INSTALL_STARTED )); then
+    unset DB_PASSWORD ADMIN_PASSWORD RELEASE_TOKEN GLPI_DB_PASSWORD GLPI_ADMIN_PASSWORD
+    if (( rc != 0 )) && [[ "$INSTALL_STARTED" == 1 || "$MODE" == verify ]]; then
         if [[ -d "$STATE_DIR" ]] && command -v python3 >/dev/null; then
             python3 - "$STATE_DIR/report.json" <<'PY'
 import datetime,json,sys
@@ -48,7 +49,11 @@ with open(sys.argv[1],'w') as f:
     json.dump({'status':'failed','checked_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'log':'/var/log/glpi-installer.log'},f,indent=2)
 PY
         fi
-        warn 'Instalação incompleta. Consulte /var/log/glpi-installer.log. Os dados não foram apagados; não execute uma reinstalação por cima.'
+        if [[ "$MODE" == verify ]]; then
+            warn 'A verificação foi reprovada. Consulte as mensagens acima e o relatório; os dados foram preservados.'
+        else
+            warn 'Instalação incompleta. Consulte /var/log/glpi-installer.log. Os dados não foram apagados; não execute uma reinstalação por cima.'
+        fi
     fi
     exit "$rc"
 }
@@ -125,9 +130,10 @@ check_fresh_install() {
 }
 bootstrap() {
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
-    apt-get update
-    apt-get install -y --no-install-recommends ca-certificates curl python3
+    apt_run update
+    apt_run install -y --no-install-recommends ca-certificates curl python3
 }
+apt_run() { apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 "$@"; }
 curl_secure() {
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --connect-timeout 15 --max-time 600 --retry 3 --retry-delay 2 "$@"
@@ -151,7 +157,10 @@ print(v); print(u); print(d[7:].lower())
 }
 extract_archive() {
     python3 - "$1" "$2" <<'PY'
-import pathlib, sys, tarfile
+import pathlib, shutil, sys, tarfile
+destination=pathlib.Path(sys.argv[2])
+destination.mkdir(parents=True,exist_ok=True)
+base=destination.resolve()
 with tarfile.open(sys.argv[1],'r:gz') as t:
     members=t.getmembers()
     if len(members)>100000 or sum(m.size for m in members)>3*1024**3: sys.exit('Arquivo muito grande.')
@@ -159,14 +168,31 @@ with tarfile.open(sys.argv[1],'r:gz') as t:
         p=pathlib.PurePosixPath(m.name)
         if not p.parts or p.parts[0]!='glpi' or p.is_absolute() or '..' in p.parts or not (m.isfile() or m.isdir()):
             sys.exit('Conteúdo inseguro no pacote GLPI.')
-    t.extractall(sys.argv[2], members=members, filter='data')
+    # Extract only regular files/directories. Do not restore archive ownership,
+    # device types, links or permission bits; works on Debian 12's Python too.
+    for m in members:
+        target=destination/m.name
+        if not target.resolve().is_relative_to(base): sys.exit('Destino de extração inseguro.')
+        if m.isdir():
+            target.mkdir(parents=True,exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with t.extractfile(m) as source, target.open('xb') as output:
+                shutil.copyfileobj(source,output)
 PY
 }
 resolve_release() {
     [[ "$REQUESTED_VERSION" == latest || "$REQUESTED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fatal 'GLPI_VERSION inválida.'
     local endpoint=latest release
     [[ "$REQUESTED_VERSION" == latest ]] || endpoint="tags/$REQUESTED_VERSION"
-    release=$(curl_secure -H 'Accept: application/vnd.github+json' -H 'User-Agent: glpi-install' "https://api.github.com/repos/glpi-project/glpi/releases/$endpoint")
+    local api_url="https://api.github.com/repos/glpi-project/glpi/releases/$endpoint"
+    if [[ -n "$RELEASE_TOKEN" ]]; then
+        [[ "$RELEASE_TOKEN" =~ ^[A-Za-z0-9_.-]+$ ]] || fatal 'Token GitHub inválido.'
+        release=$(printf 'header = "Authorization: Bearer %s"\n' "$RELEASE_TOKEN" | curl_secure --config - -H 'Accept: application/vnd.github+json' -H 'User-Agent: glpi-install' "$api_url")
+    else
+        release=$(curl_secure -H 'Accept: application/vnd.github+json' -H 'User-Agent: glpi-install' "$api_url")
+    fi
+    unset RELEASE_TOKEN
     parse_release_metadata "$release"
     log "Release estável: GLPI $GLPI_VERSION. Validando SHA-256 oficial..."
     curl_secure "$DOWNLOAD_URL" -o "$TMP_DIR/glpi.tgz"
@@ -220,7 +246,7 @@ collect_configuration() {
     validate_identifier "$DB_NAME" Banco
     validate_identifier "$DB_USER" Usuário
     [[ "$GLPI_LANGUAGE" =~ ^[a-z]{2}_[A-Z]{2}$ ]] || fatal 'Idioma inválido.'
-    [[ "$GLPI_TIMEZONE" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)+$ && -f "/usr/share/zoneinfo/$GLPI_TIMEZONE" ]] || fatal 'Fuso horário inválido. Instale tzdata se necessário.'
+    [[ "$GLPI_TIMEZONE" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f "/usr/share/zoneinfo/$GLPI_TIMEZONE" ]] || fatal 'Fuso horário inválido. Instale tzdata se necessário.'
     case "$TLS_MODE" in
         self-signed) ;;
         provided)
@@ -242,7 +268,7 @@ install_packages() {
         "php$PHP_VERSION-bcmath" "php$PHP_VERSION-ldap" "php$PHP_VERSION-zip" "php$PHP_VERSION-bz2" php-apcu)
     if apt-cache show "php$PHP_VERSION-opcache" >/dev/null 2>&1; then packages+=("php$PHP_VERSION-opcache"); fi
     [[ "$TLS_MODE" != letsencrypt ]] || packages+=(certbot)
-    apt-get install -y --no-install-recommends "${packages[@]}"
+    apt_run install -y --no-install-recommends "${packages[@]}"
     "$PHP_BIN" -r 'exit(PHP_INT_SIZE === 8 ? 0 : 1);' || fatal 'PHP precisa ser 64 bits.'
     # Never publish GLPI until DB installation and account hardening have finished.
     systemctl stop apache2
@@ -385,8 +411,42 @@ setup_tls() {
         self-signed)
             local san="DNS:$SERVER_NAME"
             [[ ! "$SERVER_NAME" =~ ^[0-9.]+$ ]] || san="IP:$SERVER_NAME"
-            openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 \
-                -keyout "$TLS_KEY" -out "$TLS_CERT" -subj "/CN=$SERVER_NAME" -addext "subjectAltName=$san" >/dev/null 2>&1;;
+            cat > "$TOOLS_DIR/renew-self-signed.sh" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+if [[ -f $TLS_CERT ]] && openssl x509 -in $TLS_CERT -noout -checkend 2592000 >/dev/null; then exit 0; fi
+renew_work=\$(mktemp -d $SETTINGS_DIR/tls/.renew.XXXXXXXX)
+trap 'rm -rf -- "\$renew_work"' EXIT
+openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 \\
+    -keyout "\$renew_work/key.pem" -out "\$renew_work/cert.pem" \\
+    -subj /CN=$SERVER_NAME -addext subjectAltName=$san >/dev/null 2>&1
+install -m 0600 "\$renew_work/key.pem" $TLS_KEY
+install -m 0644 "\$renew_work/cert.pem" $TLS_CERT
+if systemctl is-active --quiet apache2; then systemctl reload apache2; fi
+EOF
+            chmod 0700 "$TOOLS_DIR/renew-self-signed.sh"
+            "$TOOLS_DIR/renew-self-signed.sh"
+            cat > /etc/systemd/system/glpi-cert-renew.service <<EOF
+[Unit]
+Description=Renew GLPI self-signed certificate when expiration is near
+[Service]
+Type=oneshot
+ExecStart=$TOOLS_DIR/renew-self-signed.sh
+UMask=0077
+EOF
+            cat > /etc/systemd/system/glpi-cert-renew.timer <<'EOF'
+[Unit]
+Description=Check GLPI self-signed certificate every day
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+            systemctl daemon-reload
+            systemctl enable --now glpi-cert-renew.timer;;
         provided)
             install -m 0644 "$GLPI_TLS_CERT" "$TLS_CERT"
             install -m 0600 "$GLPI_TLS_KEY" "$TLS_KEY";;
@@ -613,6 +673,8 @@ verify_installation() {
     for service in apache2 mariadb "php$PHP_VERSION-fpm" glpi-cron.timer glpi-backup.timer; do
         systemctl is-active --quiet "$service" || fatal "Serviço inativo: $service"
     done
+    if [[ "$TLS_MODE" == self-signed ]]; then systemctl is-active --quiet glpi-cert-renew.timer; fi
+    if [[ "$TLS_MODE" == letsencrypt ]]; then systemctl is-active --quiet certbot.timer; fi
     run_admin requirements
     run_admin verify
     run_console database:is_up_to_date
@@ -680,7 +742,7 @@ main() {
     resolve_release
     plan_runtime
     # openssl and tzdata are needed to generate credentials/configuration before the full package set.
-    apt-get install -y --no-install-recommends openssl tzdata
+    apt_run install -y --no-install-recommends openssl tzdata
     collect_configuration
     install_packages
     setup_directories

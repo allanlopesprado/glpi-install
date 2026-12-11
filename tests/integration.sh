@@ -60,6 +60,10 @@ systemctl is-active --quiet glpi-cron.timer
 systemctl start glpi-cron.service
 systemctl is-enabled --quiet glpi-backup.timer
 systemctl is-active --quiet glpi-backup.timer
+systemctl is-enabled --quiet glpi-cert-renew.timer
+systemctl start glpi-cert-renew.service
+bash -n /usr/local/lib/glpi-installer/backup.sh
+bash -n /usr/local/lib/glpi-installer/renew-self-signed.sh
 test -S /run/php/glpi.sock
 test -s /var/lib/glpi-installer/report.json
 test "$(stat -c %a /root/glpi-credentials.txt)" = 600

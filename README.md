@@ -14,11 +14,11 @@ Instalação nova do GLPI com Apache, PHP-FPM, MariaDB e HTTPS, preparada para e
 
 A aceitação do sistema operacional não garante compatibilidade com toda versão futura do GLPI. Os requisitos são obtidos do pacote selecionado; uma incompatibilidade interrompe a instalação com a indicação do requisito e do sistema recomendado. O instalador não adiciona repositórios PHP externos nem escolhe silenciosamente uma versão antiga do GLPI.
 
-O servidor precisa usar `systemd`, ter acesso aos repositórios APT e às fontes oficiais do GLPI no GitHub. Prepare o nome DNS ou IP que os usuários utilizarão. Para Let's Encrypt, também são necessários DNS público correto e acesso externo à porta 80 durante a emissão e renovação.
+O servidor precisa ter 64 bits, pelo menos 2 GiB de RAM e 5 GiB livres em `/var`. Deve usar `systemd`, ter acesso aos repositórios APT e às fontes oficiais do GLPI no GitHub. Prepare o nome DNS ou IP que os usuários utilizarão. Para Let's Encrypt, também são necessários DNS público correto e acesso externo à porta 80 durante a emissão e renovação.
 
 ## Instalação
 
-Clone o repositório completo: os arquivos de `lib/`, incluindo `glpi-admin.php` e `verify-login.py`, fazem parte do instalador. Baixar apenas `glpi-install.sh` não é suficiente.
+Clone o repositório completo: os arquivos de `lib/`, incluindo `glpi-admin.php` e `verify-login.py`, fazem parte do instalador. Baixar apenas `glpi-install.sh` não é suficiente: mantenha também os helpers em `lib/`.
 
 ```bash
 sudo apt-get update
@@ -60,7 +60,7 @@ O arquivo contém dados sensíveis e tem permissão `0600`. Guarde a senha em um
 
 ## HTTPS
 
-O padrão é HTTPS com certificado autoassinado e redirecionamento do HTTP. **O navegador exibirá um aviso de confiança**, pois uma autoridade pública não emitiu esse certificado. Para uso público, utilize um certificado confiável.
+O padrão é HTTPS com certificado autoassinado e redirecionamento do HTTP. **O navegador exibirá um aviso de confiança**, pois uma autoridade pública não emitiu esse certificado. O certificado autoassinado é verificado diariamente e renovado quando faltam menos de 30 dias para expirar. A renovação muda o certificado de confiança; clientes que confiam explicitamente no certificado anterior precisarão receber o novo. Para uso público, utilize um certificado confiável.
 
 ### Let's Encrypt
 
@@ -71,7 +71,7 @@ sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
   bash glpi-install.sh --non-interactive
 ```
 
-Este modo solicita um certificado público. O domínio deve apontar para o servidor e a validação HTTP deve ser alcançável. O instalador configura a renovação; mantenha as condições de validação funcionando.
+Este modo solicita um certificado público. O domínio deve apontar para o servidor e a validação HTTP deve ser alcançável. O instalador configura a renovação; mantenha as condições de validação funcionando. A validação standalone pausa brevemente o Apache durante a emissão e a renovação.
 
 ### Certificado existente
 
@@ -101,8 +101,9 @@ Forneça um certificado válido para o nome de acesso, com a cadeia intermediár
 | `GLPI_DB_USER` | `glpi`. |
 | `GLPI_DB_PASSWORD` | Senha do banco; gerada quando não informada. |
 | `GLPI_ADMIN_PASSWORD` | Senha administrativa; gerada quando não informada. |
+| `GLPI_GITHUB_TOKEN` | Opcional: autentica a consulta de releases para evitar o limite de requisições públicas do GitHub. |
 
-Prefira a geração de senhas pelo instalador. Senhas fornecidas precisam ter pelo menos 20 caracteres, sem quebras de linha. Senhas digitadas diretamente em comandos podem permanecer no histórico do shell ou nos registros da ferramenta de automação.
+Prefira a geração de senhas pelo instalador. Senhas fornecidas precisam ter pelo menos 20 caracteres, sem caracteres de controle. A senha administrativa deve ter até 72 bytes e conter maiúscula, minúscula, número e símbolo. A política do GLPI exige complexidade e ao menos 12 caracteres nas futuras alterações. Senhas digitadas diretamente em comandos podem permanecer no histórico do shell ou nos registros da ferramenta de automação.
 
 Os diretórios são separados para reduzir a exposição de dados:
 
@@ -131,7 +132,7 @@ As ações automáticas do GLPI são executadas por agendamento do `systemd`. A 
 
 ## Backup
 
-Um agendamento diário, às 03:00 no fuso horário do sistema operacional, com variação de até 15 minutos, mantém backups locais do banco, configuração, dados e marketplace em `/var/backups/glpi`, com retenção de aproximadamente sete dias e acesso restrito a root. A configuração inclui a chave de criptografia necessária para recuperar informações protegidas do GLPI. O GLPI entra em modo de manutenção durante o backup; a duração depende do volume de dados. A primeira cópia é criada durante a instalação.
+Um agendamento diário, às 03:00 no fuso horário do sistema operacional, com variação de até 15 minutos, mantém backups locais do banco, configuração, dados e marketplace em `/var/backups/glpi`, com retenção de aproximadamente sete dias e acesso restrito a root. A configuração inclui a chave de criptografia necessária para recuperar informações protegidas do GLPI. O backup pausa o agendamento de ações, aguarda a tarefa em execução e suspende o Apache durante a cópia para coordenar banco e arquivos. A duração da indisponibilidade depende do volume de dados. O estado de manutenção anterior é preservado. A primeira cópia é criada e tem seus checksums conferidos durante a instalação.
 
 **Backup no mesmo servidor não protege contra perda do servidor.** Copie os arquivos para outro equipamento ou serviço, aplique proteção adequada aos dados e teste a restauração. Evite alterações externas no banco e nos arquivos durante a cópia. Para operações críticas, teste a consistência da restauração e considere snapshots coordenados com a aplicação.
 
