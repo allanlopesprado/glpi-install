@@ -1,66 +1,159 @@
-# Instalador automático do GLPI
+# GLPI Installer
 
-Instalação nova do GLPI com Apache, PHP-FPM, MariaDB e HTTPS, preparada para execução interativa ou sem perguntas. O instalador consulta a versão estável oficial, verifica o pacote e confronta os requisitos dessa versão com o sistema antes de concluir a instalação.
+**Instalação automatizada do GLPI para Debian e Ubuntu Server.**
 
-**Use um servidor dedicado e recém-instalado.** O projeto não atualiza o sistema operacional, não migra bancos existentes e não substitui uma instalação anterior do GLPI.
+[![Validação do instalador](https://github.com/allanlopesprado/glpi-install/actions/workflows/installer.yml/badge.svg?branch=main)](https://github.com/allanlopesprado/glpi-install/actions/workflows/installer.yml)
+[![Licença: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](LICENSE.md)
 
-## Sistemas operacionais
+Provisiona uma instalação nova com **Apache, PHP-FPM, MariaDB e HTTPS**. O instalador consulta o release estável oficial, verifica a integridade do pacote e compara os requisitos dessa versão com os componentes disponíveis no sistema operacional.
 
-| Sistema | Uso |
+A configuração inclui banco de dados, conta administrativa, permissões, ações automáticas, certificados, backups locais e verificações de funcionamento.
+
+> [!IMPORTANT]
+> Destinado a um **servidor dedicado e recém-instalado**. O projeto preserva instalações existentes e não executa migração de dados, atualização de uma instalação anterior do GLPI ou atualização do sistema operacional.
+
+## Conteúdo
+
+- [Recursos](#recursos)
+- [Requisitos e compatibilidade](#requisitos-e-compatibilidade)
+- [Instalação](#instalação)
+- [HTTPS e certificados](#https-e-certificados)
+- [Referência de configuração](#referência-de-configuração)
+- [Operação e backups](#operação-e-backups)
+- [Diagnóstico](#diagnóstico)
+- [Testes e contribuição](#testes-e-contribuição)
+- [Referências e licença](#referências-e-licença)
+
+## Recursos
+
+- **Seleção de versão:** consulta do último release estável ou instalação de uma versão explicitamente definida.
+- **Compatibilidade:** validação do sistema operacional, dos requisitos de PHP e MariaDB e das dependências do próprio GLPI.
+- **Integridade:** download do pacote oficial com conferência do SHA-256 publicado pelo GitHub e extração com validação de caminhos e tipos de arquivo.
+- **Servidor web:** Apache com raiz pública em `public/`, pool dedicado do PHP-FPM e redirecionamento de HTTP para HTTPS.
+- **Segurança inicial:** senha administrativa aleatória, política de senhas, desativação das contas padrão adicionais, geração de chaves e remoção do instalador web.
+- **Operação:** ações automáticas via `systemd`, backup diário, rotação de logs e renovação de certificados conforme o modo selecionado.
+- **Verificação:** checagem de requisitos, esquema do banco, serviços, acesso HTTPS, proteção de arquivos e integridade do backup.
+- **Automação:** execução sem perguntas, bloqueio de execuções simultâneas, credenciais restritas a root e relatório em JSON.
+
+## Requisitos e compatibilidade
+
+### Sistema operacional
+
+| Sistema | Política de compatibilidade |
 | --- | --- |
-| Debian 13 | Recomendado para instalar a versão estável mais recente. |
-| Ubuntu Server 24.04 LTS | Suportado, sujeito aos requisitos do release selecionado. |
-| Debian 12 | Somente para releases compatíveis com o PHP disponível nos repositórios. A versão mais recente pode exigir um sistema mais novo. |
+| **Debian 13** | Recomendado para novas instalações; o release escolhido precisa ser compatível com os pacotes disponíveis. |
+| **Ubuntu Server 24.04 LTS** | Suportado, com validação dos requisitos do release selecionado. |
+| **Debian 12** | Suportado para releases compatíveis com seu PHP nativo. Pode exigir a seleção explícita de uma versão anterior do GLPI. |
 
-A aceitação do sistema operacional não garante compatibilidade com toda versão futura do GLPI. Os requisitos são obtidos do pacote selecionado; uma incompatibilidade interrompe a instalação com a indicação do requisito e do sistema recomendado. O instalador não adiciona repositórios PHP externos nem escolhe silenciosamente uma versão antiga do GLPI.
+O instalador usa os repositórios APT configurados no servidor e não adiciona repositórios PHP externos. Se o release solicitado exigir componentes incompatíveis, a execução é interrompida com o motivo; uma versão antiga não é selecionada automaticamente.
 
-O servidor precisa ter 64 bits, pelo menos 2 GiB de RAM e 5 GiB livres em `/var`. Deve usar `systemd`, ter acesso aos repositórios APT e às fontes oficiais do GLPI no GitHub. Prepare o nome DNS ou IP que os usuários utilizarão. Para Let's Encrypt, também são necessários DNS público correto e acesso externo à porta 80 durante a emissão e renovação.
+Os requisitos de PHP e MariaDB são lidos do pacote oficial escolhido e confirmados pelas verificações do GLPI. Alterações futuras no formato desses requisitos podem exigir uma atualização do instalador.
+
+### Servidor
+
+| Requisito | Condição |
+| --- | --- |
+| Arquitetura | Sistema e PHP de 64 bits. |
+| Memória | Pelo menos 2 GiB de RAM. |
+| Armazenamento | Pelo menos 5 GiB livres em `/var`, além do espaço necessário para dados, anexos e backups. |
+| Privilégios | Execução como root, diretamente ou por `sudo`. |
+| Serviços | `systemd` ativo em uma VM ou servidor completo. |
+| Estado inicial | Sem instalação GLPI anterior, recursos gerenciados preexistentes ou outros VirtualHosts ativos além do padrão. |
+| Portas | 80, 443 e 3306 livres antes da instalação. O MariaDB será configurado para acesso local. |
+| Nome de acesso | Nome DNS ou endereço IPv4. IPv6 literal não é aceito pelo instalador. |
+| Conectividade | Acesso aos repositórios APT, à API do GitHub e ao download oficial do GLPI. |
+
+O acesso dos usuários utiliza HTTPS na porta 443. A porta 80 atende ao redirecionamento HTTP e, no modo Let's Encrypt, à validação do domínio. DNS, NAT e regras de firewall externas precisam estar preparados conforme o ambiente.
 
 ## Instalação
 
-Clone o repositório completo: os arquivos de `lib/`, incluindo `glpi-admin.php` e `verify-login.py`, fazem parte do instalador. Baixar apenas `glpi-install.sh` não é suficiente: mantenha também os helpers em `lib/`.
+### 1. Preparar o servidor e obter o projeto
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y git ca-certificates curl python3
+
 git clone https://github.com/allanlopesprado/glpi-install.git
 cd glpi-install
 ```
 
-Confira a compatibilidade antes de instalar:
+Mantenha o repositório completo: `glpi-install.sh` utiliza os arquivos de `lib/`. Baixar somente o script principal não é suficiente.
+
+### 2. Verificar a compatibilidade
 
 ```bash
 sudo bash glpi-install.sh --check
 ```
 
-`--check` precisa de root, `curl` e `python3`. Consulta o release oficial, baixa e verifica o pacote em uma pasta temporária e verifica os candidatos disponíveis no cache local do APT. Cria apenas os arquivos temporários e o bloqueio de execução; não instala pacotes, não executa `apt-get update` e não configura serviços. Se o cache APT estiver ausente ou desatualizado, atualize-o e repita a verificação.
+O modo `--check` consulta o release, baixa e valida o pacote em uma pasta temporária e confere os candidatos do APT. Ele exige root, `curl` e `python3`; cria arquivos temporários e um bloqueio de execução, mas não instala pacotes nem configura serviços.
 
-Instalação interativa:
+Esse modo usa os índices APT locais e não executa `apt-get update`. A preparação do passo anterior mantém esses índices disponíveis. A pré-validação não substitui as verificações executadas ao final da instalação.
 
-```bash
-sudo bash glpi-install.sh
-```
+### 3. Executar o instalador
 
-Instalação sem perguntas, com senhas geradas automaticamente:
+Para instalar sem perguntas, substitua o nome de exemplo pelo DNS ou IPv4 que será usado no acesso:
 
 ```bash
 sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
   bash glpi-install.sh --non-interactive
 ```
 
-Informe o nome de acesso explicitamente em instalações automatizadas. Na ausência dele, o instalador tenta detectar o IP do servidor; confirme se esse IP é acessível pelos usuários.
+As senhas do banco e da conta administrativa são geradas automaticamente quando não fornecidas. Sem `GLPI_SERVER_NAME`, o instalador tenta detectar o IP do servidor; informe o nome explicitamente em implantações automatizadas.
 
-Ao finalizar, acesse `https://glpi.exemplo.com.br` e consulte as credenciais no próprio servidor:
+Para execução interativa:
+
+```bash
+sudo bash glpi-install.sh
+```
+
+O modo interativo solicita o nome de acesso quando ele não foi informado. A geração automática de senhas permanece habilitada.
+
+### 4. Acessar e conferir a instalação
+
+Após a conclusão, consulte o arquivo de credenciais no servidor:
 
 ```bash
 sudo cat /root/glpi-credentials.txt
 ```
 
-O arquivo contém dados sensíveis e tem permissão `0600`. Guarde a senha em um gerenciador seguro. As contas iniciais são tratadas automaticamente; não utilize a senha pública `glpi` como credencial de produção.
+Acesse a URL indicada pelo instalador e utilize a conta **`glpi`** com a senha gerada. As contas `tech`, `normal` e `post-only` são desativadas automaticamente.
 
-## HTTPS
+O arquivo de credenciais tem permissão `0600` e contém também os dados do banco. Armazene essas informações em um gerenciador de senhas com acesso apropriado.
 
-O padrão é HTTPS com certificado autoassinado e redirecionamento do HTTP. **O navegador exibirá um aviso de confiança**, pois uma autoridade pública não emitiu esse certificado. O certificado autoassinado é verificado diariamente e renovado quando faltam menos de 30 dias para expirar. A renovação muda o certificado de confiança; clientes que confiam explicitamente no certificado anterior precisarão receber o novo. Para uso público, utilize um certificado confiável.
+Para repetir as verificações de uma instalação gerenciada:
+
+```bash
+sudo bash glpi-install.sh --verify
+```
+
+### Selecionar um release específico
+
+Use `GLPI_VERSION` para definir explicitamente o release. Por exemplo, para a combinação Debian 12 / GLPI 11.0.14 validada na matriz de testes:
+
+```bash
+sudo env GLPI_VERSION=11.0.14 \
+  bash glpi-install.sh --check
+
+sudo env GLPI_VERSION=11.0.14 \
+  GLPI_SERVER_NAME=glpi.exemplo.com.br \
+  bash glpi-install.sh --non-interactive
+```
+
+Sem essa variável, ou com `GLPI_VERSION=latest`, é consultado o último release estável oficial. Versões de teste e pacotes sem SHA-256 oficial válido são recusados.
+
+## HTTPS e certificados
+
+| Modo | Configuração | Renovação |
+| --- | --- | --- |
+| `self-signed` | Padrão; gera um certificado autoassinado para o nome de acesso. | Verificação diária e renovação quando a validade restante é inferior a aproximadamente 30 dias. |
+| `letsencrypt` | Solicita um certificado público usando Certbot e validação HTTP. | Agendamento pelo `certbot.timer`. |
+| `provided` | Instala o certificado e a chave fornecidos pela administração. | Atualização dos arquivos instalados sob responsabilidade da administração. |
+
+### Certificado autoassinado
+
+É o modo usado no exemplo de instalação rápida. A conexão é criptografada, mas o navegador exibe um aviso de confiança até que o certificado seja confiado pelos clientes.
+
+A renovação gera um novo certificado. Clientes que confiam especificamente no certificado anterior precisarão receber o novo. Para um serviço público, utilize uma autoridade certificadora confiável.
 
 ### Let's Encrypt
 
@@ -71,9 +164,9 @@ sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
   bash glpi-install.sh --non-interactive
 ```
 
-Este modo solicita um certificado público. O domínio deve apontar para o servidor e a validação HTTP deve ser alcançável. O instalador configura a renovação; mantenha as condições de validação funcionando. A validação standalone pausa brevemente o Apache durante a emissão e a renovação.
+O domínio público deve apontar para o servidor e a porta 80 precisa estar alcançável durante a emissão e a renovação. A validação standalone interrompe brevemente o Apache; ao concluir, o serviço é iniciado novamente.
 
-### Certificado existente
+### Certificado fornecido
 
 ```bash
 sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
@@ -83,83 +176,194 @@ sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
   bash glpi-install.sh --non-interactive
 ```
 
-Forneça um certificado válido para o nome de acesso, com a cadeia intermediária, e a chave privada correspondente, sem senha para inicialização automática. A renovação de certificados fornecidos é responsabilidade da administração do servidor.
+Forneça um certificado válido para o nome de acesso, com a cadeia intermediária, e a chave privada correspondente **sem senha**, permitindo a inicialização automática. O certificado precisa ser confiável para o sistema usado nas verificações HTTPS; uma autoridade privada deve estar instalada no armazenamento de confiança do servidor.
 
-## Configuração
-
-| Variável | Padrão ou finalidade |
-| --- | --- |
-| `GLPI_VERSION` | Último release estável oficial. Pode receber uma versão explícita, como `12.0.3`, para uma instalação reproduzível. |
-| `GLPI_SERVER_NAME` | Nome DNS ou IP para acesso e certificado. |
-| `GLPI_TLS_MODE` | `self-signed`, `provided` ou `letsencrypt`; padrão `self-signed`. |
-| `GLPI_TLS_CERT` | Caminho do certificado/cadeia em modo `provided`. |
-| `GLPI_TLS_KEY` | Caminho da chave privada em modo `provided`. |
-| `GLPI_ACME_EMAIL` | E-mail de contato em modo `letsencrypt`. |
-| `GLPI_TIMEZONE` | `America/Sao_Paulo`. |
-| `GLPI_LANGUAGE` | `pt_BR`. |
-| `GLPI_DB_NAME` | `glpi`. |
-| `GLPI_DB_USER` | `glpi`. |
-| `GLPI_DB_PASSWORD` | Senha do banco; gerada quando não informada. |
-| `GLPI_ADMIN_PASSWORD` | Senha administrativa; gerada quando não informada. |
-| `GLPI_GITHUB_TOKEN` | Opcional: autentica a consulta de releases para evitar o limite de requisições públicas do GitHub. |
-
-Prefira a geração de senhas pelo instalador. Senhas fornecidas precisam ter pelo menos 20 caracteres, sem caracteres de controle. A senha administrativa deve ter até 72 bytes e conter maiúscula, minúscula, número e símbolo. A política do GLPI exige complexidade e ao menos 12 caracteres nas futuras alterações. Senhas digitadas diretamente em comandos podem permanecer no histórico do shell ou nos registros da ferramenta de automação.
-
-Os diretórios são separados para reduzir a exposição de dados:
-
-| Conteúdo | Caminho padrão |
-| --- | --- |
-| Código e arquivos públicos | `/var/www/glpi` |
-| Configuração e chave de criptografia | `/etc/glpi` |
-| Dados e anexos | `/var/lib/glpi/files` |
-| Logs do GLPI | `/var/log/glpi` |
-| Credenciais iniciais | `/root/glpi-credentials.txt` |
-| Relatório da instalação | `/var/lib/glpi-installer/report.json` |
-| Log do instalador | `/var/log/glpi-installer.log` |
-| Backups locais | `/var/backups/glpi` |
-
-Somente `/var/www/glpi/public` é publicado pelo Apache. Código e configuração recebem permissões distintas dos diretórios que o GLPI precisa escrever. Alterações dos paths pelas variáveis `GLPI_DIR`, `GLPI_CONFIG_DIR`, `GLPI_VAR_DIR` e `GLPI_LOG_DIR` passam por validação; caminhos inseguros ou conflitantes são recusados.
-
-## Verificação após instalar
+O instalador copia esses arquivos para `/etc/glpi-installer/tls/`. A renovação dos arquivos originais não atualiza a cópia instalada: após validar o novo certificado e a chave, substitua `fullchain.pem` e `privkey.pem` nesse diretório, mantenha a chave com permissão `0600`, confira a configuração e recarregue o Apache.
 
 ```bash
-sudo bash glpi-install.sh --verify
+sudo apache2ctl configtest
+sudo systemctl reload apache2
 ```
 
-A verificação deve terminar com sucesso antes de considerar a entrega concluída. O instalador verifica requisitos do GLPI, banco, configuração dos serviços, resposta da aplicação e HTTPS. Na instalação inicial, confirma também o login administrativo com a senha configurada e cookies de sessão, enviando a proteção contra requisições de outras origens conforme a versão: token no GLPI 11 e cabeçalhos de origem no GLPI 12. `--verify` não reutiliza a senha inicial, pois ela pode ter sido alterada: verifica a página de acesso e a proteção das contas no banco. Falhas produzem código de saída diferente de zero; o relatório e o log ajudam a localizar o problema.
+## Referência de configuração
 
-As ações automáticas do GLPI são executadas por agendamento do `systemd`. A disponibilidade de SMTP, LDAP/Active Directory e integrações externas depende dos respectivos endereços e credenciais e precisa ser configurada conforme o ambiente.
+### Opções de linha de comando
 
-## Backup
+| Comando ou opção | Finalidade |
+| --- | --- |
+| `bash glpi-install.sh` | Instalação interativa em um servidor novo. |
+| `--non-interactive` | Instalação sem perguntas. |
+| `--check` | Pré-validação de uma instalação nova, sem instalar pacotes ou configurar serviços. |
+| `--verify` | Verificação de uma instalação gerenciada existente. |
+| `--help` ou `-h` | Ajuda de uso; não exige root. |
 
-Um agendamento diário, às 03:00 no fuso horário do sistema operacional, com variação de até 15 minutos, mantém backups locais do banco, configuração, dados e marketplace em `/var/backups/glpi`, com retenção de aproximadamente sete dias e acesso restrito a root. A configuração inclui a chave de criptografia necessária para recuperar informações protegidas do GLPI. O backup pausa o agendamento de ações, aguarda a tarefa em execução e suspende o Apache durante a cópia para coordenar banco e arquivos. A duração da indisponibilidade depende do volume de dados. O estado de manutenção anterior é preservado. A primeira cópia é criada e tem seus checksums conferidos durante a instalação.
+Os modos de instalação e verificação exigem privilégios administrativos. `--check` e `--verify` são modos distintos e não devem ser combinados.
 
-**Backup no mesmo servidor não protege contra perda do servidor.** Copie os arquivos para outro equipamento ou serviço, aplique proteção adequada aos dados e teste a restauração. Evite alterações externas no banco e nos arquivos durante a cópia. Para operações críticas, teste a consistência da restauração e considere snapshots coordenados com a aplicação.
+### Variáveis de ambiente
 
-O projeto não executa restauração automática sobre ambientes existentes. Para recuperar uma instalação, preserve os originais e valide banco, arquivos e chave de criptografia em um ambiente isolado.
+| Variável | Padrão | Finalidade |
+| --- | --- | --- |
+| `GLPI_VERSION` | `latest` | Release oficial a instalar. |
+| `GLPI_SERVER_NAME` | Detecção local | Nome DNS ou IPv4 de acesso. |
+| `GLPI_TLS_MODE` | `self-signed` | Modo HTTPS: `self-signed`, `letsencrypt` ou `provided`. |
+| `GLPI_TLS_CERT` | — | Certificado/cadeia no modo `provided`. |
+| `GLPI_TLS_KEY` | — | Chave privada sem senha no modo `provided`. |
+| `GLPI_ACME_EMAIL` | — | Contato ACME no modo `letsencrypt`. |
+| `GLPI_TIMEZONE` | `America/Sao_Paulo` | Fuso horário do PHP e da aplicação; não altera o fuso do sistema operacional. |
+| `GLPI_LANGUAGE` | `pt_BR` | Idioma inicial da aplicação. |
+| `GLPI_DB_NAME` | `glpi` | Nome do banco. |
+| `GLPI_DB_USER` | `glpi` | Usuário local do banco. |
+| `GLPI_DB_PASSWORD` | Gerada | Senha do banco. |
+| `GLPI_ADMIN_PASSWORD` | Gerada | Senha inicial da conta `glpi`. |
+| `GLPI_GITHUB_TOKEN` | — | Token opcional para autenticar a consulta de releases e reduzir restrições do limite público da API. |
 
-## Atualizações e falhas
+Os nomes do banco e do usuário devem começar por uma letra, conter apenas letras, números e `_`, e ter até 32 caracteres.
 
-A seleção da última versão ocorre **a cada nova instalação**. Nenhuma atualização automática do GLPI ou do sistema operacional é aplicada depois da entrega. Atualizações exigem backup, análise dos requisitos e procedimento próprio.
+Prefira as senhas geradas automaticamente. Senhas fornecidas devem ter ao menos 20 caracteres e não conter caracteres de controle. A senha administrativa deve ter até 72 bytes e incluir maiúscula, minúscula, número e símbolo. A política habilitada no GLPI exige complexidade e no mínimo 12 caracteres nas alterações futuras.
 
-Se uma execução falhar, consulte `/var/log/glpi-installer.log` e o relatório antes de repetir. O instalador preserva dados existentes e pode recusar uma segunda instalação sobre recursos parcialmente criados. Não remova bancos ou diretórios para contornar a proteção sem conferir seu conteúdo.
+Evite digitar segredos diretamente nos exemplos de comando: eles podem permanecer no histórico do shell ou nos registros da ferramenta de automação. Utilize os mecanismos de proteção de segredos disponíveis no seu ambiente.
 
-Mudanças de firewall externo, NAT e DNS não podem ser deduzidas pelo instalador. Libere os acessos necessários na infraestrutura e confirme o acesso a partir da rede dos usuários.
+### Diretórios e arquivos
 
-## Testes e fontes
+| Conteúdo | Local padrão |
+| --- | --- |
+| Código da aplicação | `/var/www/glpi` |
+| Raiz pública do Apache | `/var/www/glpi/public` |
+| Configuração e chaves do GLPI | `/etc/glpi` |
+| Dados e anexos | `/var/lib/glpi/files` |
+| Logs da aplicação | `/var/log/glpi` |
+| Credenciais iniciais | `/root/glpi-credentials.txt` |
+| Estado do provisionamento | `/var/lib/glpi-installer/settings.json` |
+| Relatório de verificação | `/var/lib/glpi-installer/report.json` |
+| Log do instalador | `/var/log/glpi-installer.log` |
+| Certificados locais nos modos `self-signed` e `provided` | `/etc/glpi-installer/tls` |
+| Backups | `/var/backups/glpi` |
 
-Os testes do repositório cobrem validações do instalador e a instalação em sistemas da matriz de integração. Consulte o resultado das execuções em [GitHub Actions](https://github.com/allanlopesprado/glpi-install/actions); a existência do workflow não comprova que uma execução passou. A opção `--verify` valida o servidor de destino.
+Os diretórios de código, configuração, dados e logs podem ser definidos por `GLPI_DIR`, `GLPI_CONFIG_DIR`, `GLPI_VAR_DIR` e `GLPI_LOG_DIR`, respectivamente. Os caminhos precisam passar pelas validações de localização, nomes, links simbólicos e sobreposição do instalador. Preserve os padrões quando não houver necessidade de personalização.
 
-As fontes oficiais utilizadas são:
+Somente a pasta `public/` é publicada pelo Apache. Código e configuração ficam separados dos diretórios nos quais a aplicação precisa escrever.
 
-- [Releases e pacote oficial do GLPI](https://github.com/glpi-project/glpi/releases/latest).
-- [Código do GLPI: requisitos e comandos da versão selecionada](https://github.com/glpi-project/glpi).
-- [Pré-requisitos e configuração do Apache](https://glpi-install.readthedocs.io/en/latest/prerequisites.html).
-- [Instalação e separação dos diretórios](https://glpi-install.readthedocs.io/en/latest/install/index.html).
+## Operação e backups
+
+### Agendamentos
+
+| Unidade | Execução | Aplicação |
+| --- | --- | --- |
+| `glpi-cron.timer` | A cada minuto. | Ações automáticas do GLPI em modo CLI. |
+| `glpi-backup.timer` | Diariamente às 03:00, com variação de até 15 minutos. | Backup local coordenado. |
+| `glpi-cert-renew.timer` | Diariamente, com variação de até uma hora. | Renovação do certificado autoassinado, quando necessária. |
+| `certbot.timer` | Conforme o agendamento do pacote Certbot. | Renovação dos certificados Let's Encrypt. |
+
+Os timers de certificado são habilitados conforme o modo HTTPS escolhido. O horário do backup segue o **fuso do sistema operacional**, que pode ser diferente de `GLPI_TIMEZONE`.
+
+```bash
+sudo systemctl list-timers --all 'glpi-*'
+sudo systemctl status apache2 mariadb --no-pager
+```
+
+As unidades `glpi-cron.service` e `glpi-backup.service` são do tipo `oneshot`: executam a tarefa e podem aparecer como inativas entre execuções. Consulte o resultado da última execução e os respectivos registros.
+
+### Conteúdo e funcionamento do backup
+
+A instalação cria uma primeira cópia e habilita o agendamento diário. Cada cópia concluída é armazenada em um diretório `backup-*`, com acesso restrito a root.
+
+| Arquivo | Conteúdo |
+| --- | --- |
+| `database.sql` | Dump do banco GLPI. |
+| `files.tgz` | Configuração, chaves de segurança, dados/anexos e marketplace. |
+| `metadata.txt` | Versão do GLPI e data da cópia. |
+| `SHA256SUMS` | Checksums dos arquivos da cópia. |
+
+O backup pausa o timer das ações automáticas, aguarda a tarefa em execução e suspende o Apache durante a cópia. O estado anterior de manutenção é preservado. A aplicação fica indisponível durante a cópia; a duração depende do volume de dados.
+
+As cópias são removidas automaticamente quando ultrapassam a janela de retenção local de aproximadamente oito dias, conforme a regra `find -mtime +7`. Essa retenção é definida no script, sem variável de ambiente dedicada.
+
+Para executar um backup manual:
+
+```bash
+sudo systemctl start glpi-backup.service
+sudo journalctl -u glpi-backup.service -n 50 --no-pager
+```
+
+A cópia não inclui toda a árvore do código da aplicação. Preserve a versão indicada em `metadata.txt` para uma recuperação compatível. O projeto não realiza restauração automática sobre uma instalação existente; valide a recuperação do banco, dos arquivos e das chaves em um ambiente isolado.
+
+> [!NOTE]
+> O backup local não protege contra perda do servidor. Mantenha uma cópia externa e teste periodicamente a restauração. As chaves em `/etc/glpi` fazem parte do conjunto necessário para recuperar os dados protegidos do GLPI.
+
+### Alcance das verificações
+
+Na instalação inicial, o instalador confirma a autenticação administrativa por HTTPS com a senha configurada, sessão e proteção de origem correspondente à versão do GLPI.
+
+O modo `--verify` confere requisitos, contas, esquema do banco, serviços, redirecionamento HTTP, página de login HTTPS, bloqueio de caminhos sensíveis e integridade da cópia local mais recente. Ele não reutiliza a senha inicial, pois ela pode ter sido alterada.
+
+As verificações web usam a interface local com o nome de acesso configurado e validação do certificado. Confirme também o acesso a partir da rede dos usuários para validar DNS, NAT e firewall externos.
+
+### Atualizações e integrações
+
+A seleção do último release ocorre em cada **nova instalação**. O projeto não aplica atualizações automáticas ao GLPI ou ao sistema operacional já provisionado. Atualizações exigem backup, análise dos requisitos e procedimento próprio.
+
+SMTP, LDAP/Active Directory e demais integrações precisam dos endereços, permissões e credenciais do ambiente. Esses dados não são deduzidos pelo instalador.
+
+## Diagnóstico
+
+| Sintoma | Verificação recomendada |
+| --- | --- |
+| `--check` não encontra candidatos do APT | Execute `sudo apt-get update` e confira os repositórios configurados. |
+| Release incompatível com PHP ou MariaDB | Utilize um sistema compatível ou selecione explicitamente um release adequado com `GLPI_VERSION`. |
+| Limite de consultas da API do GitHub | Aguarde a liberação do limite ou forneça `GLPI_GITHUB_TOKEN` por um mecanismo seguro. |
+| Recurso, porta ou instalação já existente | Confira o recurso informado. Em instalação gerenciada, utilize `--verify`; preserve os dados antes de qualquer intervenção. |
+| Certificado autoassinado gera aviso no navegador | Configure a confiança nos clientes ou utilize certificado de uma autoridade confiável. |
+| Emissão Let's Encrypt falha | Confira DNS público, porta 80, NAT e conectividade com a autoridade certificadora. |
+| Verificação final falha | Consulte o erro exibido, o log do instalador e o relatório JSON, quando disponível. |
+| Backup ou ação automática falha | Consulte o journal da unidade correspondente e os logs da aplicação. |
+
+Comandos de consulta:
+
+```bash
+sudo tail -n 100 /var/log/glpi-installer.log
+sudo cat /var/lib/glpi-installer/report.json
+sudo journalctl -u glpi-cron.service -u glpi-backup.service -n 100 --no-pager
+sudo apache2ctl configtest
+```
+
+Falhas retornam código de saída diferente de zero. Erros nas etapas iniciais podem ocorrer antes da criação do relatório. Após uma instalação parcial, os recursos criados são preservados e uma nova execução pode ser recusada; examine o estado antes de repetir o provisionamento.
+
+## Testes e contribuição
+
+O workflow [Installer validation](https://github.com/allanlopesprado/glpi-install/actions/workflows/installer.yml) executa em pushes, pull requests, acionamento manual e semanalmente. A execução semanal testa o release estável encontrado naquele momento, sem atualizar servidores já instalados.
+
+A matriz de integração usa contêineres descartáveis com `systemd`:
+
+| Ambiente | Release selecionado no workflow |
+| --- | --- |
+| Debian 13 | `latest` |
+| Ubuntu 24.04 | `latest` |
+| Debian 12 | `11.0.14` |
+
+Os testes cobrem validação de entradas, requisitos por release, extração segura, autenticação HTTPS, esquema do banco, contas padrão, arquivos sensíveis, agendamentos, restauração de SQL/arquivos e proteção contra reinstalação. Também verificam a espera por ações em execução e a preservação de manutenção durante o backup.
+
+Para executar a suíte local:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+Os testes de autenticação local utilizam OpenSSL. Os testes completos de instalação exigem Docker e privilégios elevados e devem ser executados em uma máquina descartável:
+
+```bash
+bash tests/run-integration.sh debian:13 latest
+```
+
+Para contribuir, descreva o problema ou comportamento pretendido, mantenha os exemplos alinhados ao código e inclua a validação apropriada. Registre problemas funcionais em [Issues](https://github.com/allanlopesprado/glpi-install/issues). Para vulnerabilidades, siga a [política de segurança](SECURITY.md) e não publique credenciais ou chaves.
+
+## Referências e licença
+
+- [Releases oficiais do GLPI](https://github.com/glpi-project/glpi/releases/latest).
+- [Código-fonte e verificações oficiais do GLPI](https://github.com/glpi-project/glpi).
+- [Pré-requisitos do GLPI](https://glpi-install.readthedocs.io/en/latest/prerequisites.html).
+- [Documentação de instalação](https://glpi-install.readthedocs.io/en/latest/install/index.html).
 - [Ferramentas de linha de comando](https://glpi-install.readthedocs.io/en/latest/command-line.html).
 
-As páginas de documentação podem descrever uma linha anterior do GLPI. Por isso, os requisitos do pacote oficial selecionado e as verificações do próprio GLPI prevalecem sobre números fixados neste README.
+A documentação externa pode descrever uma linha anterior do GLPI. Os requisitos do pacote selecionado e as verificações internas da aplicação são utilizados para validar a instalação.
 
-## Licença
-
-GNU GPL versão 2 ou posterior. Consulte [LICENSE.md](LICENSE.md).
+**Autor:** Allan Lopes Prado. Distribuído sob a GNU General Public License, versão 2 ou posterior. Consulte [LICENSE.md](LICENSE.md).
