@@ -83,7 +83,7 @@ sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
   bash glpi-install.sh --non-interactive
 ```
 
-Forneça um certificado válido para o nome de acesso, com a cadeia intermediária, e a chave privada correspondente. A renovação de certificados fornecidos é responsabilidade da administração do servidor.
+Forneça um certificado válido para o nome de acesso, com a cadeia intermediária, e a chave privada correspondente, sem senha para inicialização automática. A renovação de certificados fornecidos é responsabilidade da administração do servidor.
 
 ## Configuração
 
@@ -126,7 +126,7 @@ Somente `/var/www/glpi/public` é publicado pelo Apache. Código e configuraçã
 sudo bash glpi-install.sh --verify
 ```
 
-A verificação deve terminar com sucesso antes de considerar a entrega concluída. O instalador verifica requisitos do GLPI, banco, configuração dos serviços, resposta da aplicação e HTTPS. Na instalação inicial, confirma também o login administrativo com a senha configurada, cookies de sessão e proteção CSRF. `--verify` não reutiliza a senha inicial, pois ela pode ter sido alterada: verifica a página de acesso e a proteção das contas no banco. Falhas produzem código de saída diferente de zero; o relatório e o log ajudam a localizar o problema.
+A verificação deve terminar com sucesso antes de considerar a entrega concluída. O instalador verifica requisitos do GLPI, banco, configuração dos serviços, resposta da aplicação e HTTPS. Na instalação inicial, confirma também o login administrativo com a senha configurada e cookies de sessão, enviando a proteção contra requisições de outras origens conforme a versão: token no GLPI 11 e cabeçalhos de origem no GLPI 12. `--verify` não reutiliza a senha inicial, pois ela pode ter sido alterada: verifica a página de acesso e a proteção das contas no banco. Falhas produzem código de saída diferente de zero; o relatório e o log ajudam a localizar o problema.
 
 As ações automáticas do GLPI são executadas por agendamento do `systemd`. A disponibilidade de SMTP, LDAP/Active Directory e integrações externas depende dos respectivos endereços e credenciais e precisa ser configurada conforme o ambiente.
 

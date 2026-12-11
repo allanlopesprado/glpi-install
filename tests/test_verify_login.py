@@ -23,12 +23,15 @@ LOGIN = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LOGIN)
 HOST = "glpi.example.test"
 TEST_PASSWORD = "local-test-password-12345"
-FORM = """<form action="/front/login.php" method="post">
+LEGACY_FORM = """<form action="/front/login.php" method="post">
 <input type="hidden" name="_glpi_csrf_token" value="local-csrf-token">
 <input type="hidden" name="noAUTO" value="1">
 <input type="hidden" name="redirect" value="">
 <input name="login_name" type="text">
 <input type="password" name="login_password"></form>"""
+MODERN_FORM = LEGACY_FORM.replace(
+    '<input type="hidden" name="_glpi_csrf_token" value="local-csrf-token">', ""
+)
 
 
 class LoginHandler(http.server.BaseHTTPRequestHandler):
@@ -44,17 +47,18 @@ class LoginHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/front/central.php" and "SID=authenticated" in self.headers.get("Cookie", ""):
             self.wfile.write(b'<a href="/front/logout.php">Logout</a>')
         else:
-            page = FORM
-            if self.server.mode == "missing-csrf":
-                page = page.replace('name="_glpi_csrf_token"', 'name="removed-token"')
+            page = LEGACY_FORM if self.server.mode == "legacy" else MODERN_FORM
             self.wfile.write(page.encode())
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         fields = urllib.parse.parse_qs(body)
-        self.server.requests.append((self.path, fields, self.headers.get("Cookie", "")))
+        self.server.requests.append((self.path, fields, dict(self.headers)))
         if (
-            fields.get("_glpi_csrf_token") == ["local-csrf-token"]
+            (self.server.mode != "legacy" or fields.get("_glpi_csrf_token") == ["local-csrf-token"])
+            and self.headers.get("Origin") == "https://" + HOST
+            and self.headers.get("Sec-Fetch-Site") == "same-origin"
+            and self.headers.get("Referer") == "https://" + HOST + "/"
             and fields.get("login_name") == ["glpi"]
             and fields.get("login_password") == [TEST_PASSWORD]
             and "SID=initial" in self.headers.get("Cookie", "")
@@ -71,7 +75,8 @@ class LoginHandler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(FORM.encode())
+            page = LEGACY_FORM if self.server.mode == "legacy" else MODERN_FORM
+            self.wfile.write(page.encode())
 
 
 @unittest.skipUnless(shutil.which("openssl"), "openssl is required for the local TLS fixture")
@@ -107,7 +112,10 @@ class HTTPSLoginTests(unittest.TestCase):
     def setUp(self):
         self.server.mode = "normal"
         self.server.requests = []
-        self.payload = {"server_name": HOST, "password": TEST_PASSWORD, "ca_file": str(self.cert)}
+        self.payload = {
+            "server_name": HOST, "password": TEST_PASSWORD, "ca_file": str(self.cert),
+            "glpi_version": "12.0.3",
+        }
         real_getaddrinfo = socket.getaddrinfo
 
         def ephemeral_port(host, port, *args, **kwargs):
@@ -121,14 +129,22 @@ class HTTPSLoginTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_real_https_csrf_cookie_login_and_session(self):
+    def test_modern_glpi_without_token_uses_origin_headers_and_session(self):
         LOGIN.verify_login(self.payload)
         self.assertEqual(len(self.server.requests), 1)
-        path, fields, cookies = self.server.requests[0]
+        path, fields, headers = self.server.requests[0]
         self.assertEqual(path, "/front/login.php")
-        self.assertEqual(fields["_glpi_csrf_token"], ["local-csrf-token"])
+        self.assertNotIn("_glpi_csrf_token", fields)
         self.assertEqual(fields["noAUTO"], ["1"])
-        self.assertIn("SID=initial", cookies)
+        self.assertIn("SID=initial", headers["Cookie"])
+        self.assertEqual(headers["Origin"], "https://" + HOST)
+        self.assertEqual(headers["Sec-Fetch-Site"], "same-origin")
+
+    def test_legacy_glpi_replays_hidden_csrf_token(self):
+        self.server.mode = "legacy"
+        LOGIN.verify_login({**self.payload, "glpi_version": "11.0.14"})
+        self.assertEqual(len(self.server.requests), 1)
+        self.assertEqual(self.server.requests[0][1]["_glpi_csrf_token"], ["local-csrf-token"])
 
     def test_incorrect_password_cannot_create_authenticated_session(self):
         with self.assertRaises(LOGIN.VerificationError) as raised:
@@ -141,10 +157,15 @@ class HTTPSLoginTests(unittest.TestCase):
         with self.assertRaisesRegex(LOGIN.VerificationError, "origem HTTPS"):
             LOGIN.verify_login(self.payload)
 
-    def test_csrf_token_is_required_before_posting_credential(self):
-        self.server.mode = "missing-csrf"
+    def test_legacy_glpi_requires_csrf_token_before_posting_credential(self):
         with self.assertRaisesRegex(LOGIN.VerificationError, "Token"):
-            LOGIN.verify_login(self.payload)
+            LOGIN.verify_login({**self.payload, "glpi_version": "11.0.14"})
+        self.assertEqual(self.server.requests, [])
+
+    def test_unspecified_glpi_version_does_not_relax_token_requirement(self):
+        payload = {key: value for key, value in self.payload.items() if key != "glpi_version"}
+        with self.assertRaisesRegex(LOGIN.VerificationError, "Token"):
+            LOGIN.verify_login(payload)
         self.assertEqual(self.server.requests, [])
 
     def test_self_signed_certificate_requires_explicit_trust(self):

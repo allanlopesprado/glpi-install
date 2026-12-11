@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a newly provisioned GLPI login without exposing its credential.
 
-Private JSON arrives on stdin: server_name, password, optional ca_file.
+Private JSON arrives on stdin: server_name, password, glpi_version, optional ca_file.
 HTTPS uses the real virtual-host name and SNI; only its DNS resolution is
 replaced with loopback. Requests and redirects are restricted to that origin.
 """
@@ -102,11 +102,11 @@ class OriginRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, safe_url)
 
 
-def read_page(opener, server, url, data=None):
+def read_page(opener, server, url, data=None, headers=None):
     url = origin_url(server, url)
     request = urllib.request.Request(
         url, data=data,
-        headers={"User-Agent": "glpi-installer-login-check", "Accept": "text/html"},
+        headers={"User-Agent": "glpi-installer-login-check", "Accept": "text/html", **(headers or {})},
     )
     with opener.open(request, timeout=30) as response:
         origin_url(server, response.geturl())
@@ -125,7 +125,11 @@ def verify_login(data):
     server = data.get("server_name")
     password = data.get("password")
     ca_file = data.get("ca_file")
+    version = data.get("glpi_version", "11.0.0")
     validate_server_name(server)
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise VerificationError("Versão GLPI inválida para a autenticação.")
+    major = int(version.split(".")[0])
     if not isinstance(password, str) or not password:
         raise VerificationError("Credencial administrativa ausente.")
     if ca_file is not None and (not isinstance(ca_file, str) or not ca_file.startswith("/")):
@@ -161,7 +165,10 @@ def verify_login(data):
             field["name"]: field.get("value", "")
             for field in fields if field.get("type", "text").lower() == "hidden"
         }
-        if not hidden.get("_glpi_csrf_token"):
+        # GLPI 11 requires its synchronizer token. GLPI 12 deliberately removed
+        # tokens and checks the browser's Origin/Sec-Fetch-Site headers instead
+        # (src/Glpi/Http/CsrfChecker.php). Preserve any hidden fields in both.
+        if major < 12 and not hidden.get("_glpi_csrf_token"):
             raise VerificationError("Token de proteção do login ausente.")
         password_fields = [field for field in fields if field.get("type", "text").lower() == "password"]
         name_fields = [field for field in fields if field["name"] == "login_name"]
@@ -171,7 +178,11 @@ def verify_login(data):
         hidden[password_fields[0]["name"]] = password
         encoded = urllib.parse.urlencode(hidden).encode("utf-8")
         del hidden
-        read_page(opener, server, target, encoded)
+        read_page(opener, server, target, encoded, headers={
+            "Origin": base.rstrip("/"),
+            "Sec-Fetch-Site": "same-origin",
+            "Referer": final_url,
+        })
         del encoded
         central, _ = read_page(opener, server, urllib.parse.urljoin(base, "front/central.php"))
         if central.password_forms() or not central.logout:

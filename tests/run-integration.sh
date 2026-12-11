@@ -25,10 +25,17 @@ docker run --detach --name "$name" --privileged --cgroupns=host \
     --env GLPI_GITHUB_TOKEN \
     --env "GLPI_VERSION=$release" "$image" >/dev/null
 
+ready=0
+state=unknown
 for _ in {1..30}; do
-    if docker exec "$name" test -d /run/systemd/system; then
-        break
-    fi
+    state=$(docker exec "$name" systemctl is-system-running 2>/dev/null || true)
+    case "$state" in
+        running|degraded) ready=1; break;;
+    esac
     sleep 1
 done
+if (( ! ready )); then
+    printf 'Container did not finish systemd boot (state: %s).\n' "$state" >&2
+    exit 1
+fi
 docker exec "$name" bash /repo/tests/integration.sh

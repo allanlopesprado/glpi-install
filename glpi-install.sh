@@ -250,7 +250,8 @@ collect_configuration() {
     case "$TLS_MODE" in
         self-signed) ;;
         provided)
-            [[ -f ${GLPI_TLS_CERT:-} && -f ${GLPI_TLS_KEY:-} ]] || fatal 'Informe GLPI_TLS_CERT e GLPI_TLS_KEY legíveis.';;
+            [[ -f ${GLPI_TLS_CERT:-} && -f ${GLPI_TLS_KEY:-} ]] || fatal 'Informe GLPI_TLS_CERT e GLPI_TLS_KEY legíveis.'
+            openssl pkey -in "$GLPI_TLS_KEY" -passin pass: -noout >/dev/null 2>&1 || fatal 'A chave TLS precisa ser válida e sem senha para inicialização automática.';;
         letsencrypt)
             [[ "$SERVER_NAME" == *.* && ! "$SERVER_NAME" =~ ^[0-9.]+$ && ${GLPI_ACME_EMAIL:-} =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || fatal 'ACME requer DNS público e GLPI_ACME_EMAIL válido.';;
         *) fatal 'GLPI_TLS_MODE inválido.';;
@@ -463,7 +464,7 @@ EOF
     openssl x509 -in "$TLS_CERT" -noout -checkhost "$SERVER_NAME" >/dev/null || {
         if [[ ! "$SERVER_NAME" =~ ^[0-9.]+$ ]] || ! openssl x509 -in "$TLS_CERT" -noout -checkip "$SERVER_NAME" >/dev/null; then fatal 'Certificado não corresponde ao nome do servidor.'; fi
     }
-    [[ $(openssl x509 -in "$TLS_CERT" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum) == "$(openssl pkey -in "$TLS_KEY" -pubout -outform DER | sha256sum)" ]] || fatal 'Certificado e chave não correspondem.'
+    [[ $(openssl x509 -in "$TLS_CERT" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum) == "$(openssl pkey -in "$TLS_KEY" -passin pass: -pubout -outform DER | sha256sum)" ]] || fatal 'Certificado e chave não correspondem.'
 }
 setup_apache() {
     a2enmod proxy_fcgi setenvif rewrite ssl headers
@@ -518,8 +519,8 @@ EOF
 verify_initial_login() {
     local ca_file=''
     [[ "$TLS_MODE" != self-signed ]] || ca_file="$SETTINGS_DIR/tls/fullchain.pem"
-    printf '%s\n%s\n%s\n' "$SERVER_NAME" "$ADMIN_PASSWORD" "$ca_file" | \
-        python3 -c 'import json,sys; x=sys.stdin.read().split("\n"); print(json.dumps({"server_name":x[0],"password":x[1],"ca_file":x[2] or None}))' | \
+    printf '%s\n%s\n%s\n%s\n' "$SERVER_NAME" "$ADMIN_PASSWORD" "$ca_file" "$GLPI_VERSION" | \
+        python3 -c 'import json,sys; x=sys.stdin.read().split("\n"); print(json.dumps({"server_name":x[0],"password":x[1],"ca_file":x[2] or None,"glpi_version":x[3]}))' | \
         python3 "$TOOLS_DIR/verify-login.py"
 }
 setup_jobs() {
@@ -577,11 +578,11 @@ if systemctl is-active --quiet glpi-cron.timer; then
     systemctl stop glpi-cron.timer
 fi
 for attempt in {1..900}; do
-    if ! systemctl is-active --quiet glpi-cron.service; then break; fi
-    sleep 1
+    cron_state=\$(systemctl show -p ActiveState --value glpi-cron.service)
+    case "\$cron_state" in active|activating|deactivating) sleep 1;; *) break;; esac
 done
-if systemctl is-active --quiet glpi-cron.service; then exit 1; fi
-existing_maintenance=\$(mariadb -uroot -Nse "SELECT value FROM $DB_NAME.glpi_configs WHERE context='core' AND name='maintenance_mode';")
+case "\$cron_state" in active|activating|deactivating) exit 1;; esac
+existing_maintenance=\$(mariadb --database=$DB_NAME -uroot -Nse "SELECT value FROM glpi_configs WHERE context='core' AND name='maintenance_mode';")
 if [[ "\$existing_maintenance" != 1 ]]; then
     runuser -u www-data -- $PHP_BIN bin/console maintenance:enable --no-interaction
     maintenance=1
@@ -594,8 +595,8 @@ mariadb-dump --protocol=socket -uroot --single-transaction --quick --routines --
 tar -czf "\$work/files.tgz" -- $GLPI_CONFIG_DIR $GLPI_VAR_DIR $GLPI_DIR/marketplace
 printf 'GLPI=%s\\nDate=%s\\n' $GLPI_VERSION "\$(date -Is)" > "\$work/metadata.txt"
 (cd "\$work" && sha256sum database.sql files.tgz metadata.txt > SHA256SUMS)
-final=$BACKUP_DIR/backup-\$(date -u +%Y%m%dT%H%M%SZ)
-mv -- "\$work" "\$final"
+final=$BACKUP_DIR/backup-\$(date -u +%Y%m%dT%H%M%S%NZ)-\${work##*.}
+mv -T -- "\$work" "\$final"
 find $BACKUP_DIR -mindepth 1 -maxdepth 1 -type d -name 'backup-*' -mtime +7 -exec rm -rf -- {} +
 EOF
     chmod 0700 "$TOOLS_DIR/backup.sh"
@@ -684,10 +685,15 @@ verify_installation() {
     local tls_args=()
     [[ "$TLS_MODE" != self-signed ]] || tls_args+=(--cacert "$SETTINGS_DIR/tls/fullchain.pem")
     curl -fsSL --max-redirs 5 --proto-redir '=https' --max-time 30 --noproxy '*' "${tls_args[@]}" --resolve "$SERVER_NAME:443:127.0.0.1" "https://$SERVER_NAME/" -o "$TMP_DIR/login.html"
-    python3 - "$TMP_DIR/login.html" <<'PY'
-import sys
-s=open(sys.argv[1]).read()
-if 'name="_glpi_csrf_token"' not in s or 'type="password"' not in s: sys.exit('Página de login GLPI não encontrada.')
+    python3 - "$TMP_DIR/login.html" "$TOOLS_DIR/verify-login.py" "$GLPI_VERSION" <<'PY'
+import importlib.util,sys
+spec=importlib.util.spec_from_file_location('login_verifier',sys.argv[2])
+module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+page=module.LoginForms(); page.feed(open(sys.argv[1]).read())
+forms=page.password_forms()
+if len(forms)!=1: sys.exit('Página de login GLPI não encontrada.')
+if int(sys.argv[3].split('.')[0])<12 and not any(f.get('name')=='_glpi_csrf_token' and f.get('value') for f in forms[0]['inputs']):
+    sys.exit('Proteção CSRF do GLPI 11 ausente.')
 PY
     local resource
     for resource in config/config_db.php files/_log/php-errors.log install/install.php vendor/autoload.php .git/config; do

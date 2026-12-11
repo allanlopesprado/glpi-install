@@ -15,7 +15,11 @@ export GLPI_DB_USER=glpi
 
 # Pre-flight must inspect current repositories without installing packages or
 # leaving GLPI configuration behind. Refresh indexes explicitly for this test.
-apt-get update
+if ! apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 update; then
+    printf 'APT update failed; retrying once with signature validation enabled.\n' >&2
+    sleep 2
+    apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 update
+fi
 packages_before=$(sha256sum /var/lib/dpkg/status)
 # shellcheck disable=SC1091 # Standard operating system metadata in the container.
 if [[ $(. /etc/os-release; printf '%s:%s' "$ID" "$VERSION_ID") == debian:12 ]]; then
@@ -92,6 +96,41 @@ sql glpi_restore_test < "$backup/database.sql"
 [[ $(sql glpi_restore_test -e 'SELECT COUNT(*) FROM glpi_users') == "$(sql glpi -e 'SELECT COUNT(*) FROM glpi_users')" ]]
 sql -e 'DROP DATABASE glpi_restore_test'
 rm -rf "$restore"
+
+# Exercise a oneshot cron job while its actual systemd state is "activating".
+# Backup must wait before placing GLPI in maintenance and stopping Apache.
+systemctl stop glpi-cron.timer glpi-cron.service
+mkdir -p /run/systemd/system/glpi-cron.service.d
+cat > /run/systemd/system/glpi-cron.service.d/test-wait.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/bin/sleep 8
+EOF
+systemctl daemon-reload
+systemctl start --no-block glpi-cron.service
+for _ in {1..30}; do
+    [[ $(systemctl show -p ActiveState --value glpi-cron.service) == activating ]] && break
+    sleep 0.1
+done
+[[ $(systemctl show -p ActiveState --value glpi-cron.service) == activating ]]
+systemctl start --no-block glpi-backup.service
+sleep 1
+[[ $(systemctl show -p ActiveState --value glpi-backup.service) == activating ]]
+systemctl is-active --quiet apache2
+[[ $(sql glpi -e "SELECT value FROM glpi_configs WHERE context='core' AND name='maintenance_mode'") != 1 ]]
+systemctl start glpi-backup.service
+[[ $(systemctl show -p Result --value glpi-backup.service) == success ]]
+rm /run/systemd/system/glpi-cron.service.d/test-wait.conf
+systemctl daemon-reload
+systemctl start glpi-cron.timer
+
+# An administrator's pre-existing maintenance window must survive a backup.
+runuser -u www-data -- php /var/www/glpi/bin/console maintenance:enable --no-interaction
+systemctl start glpi-backup.service
+[[ $(sql glpi -e "SELECT value FROM glpi_configs WHERE context='core' AND name='maintenance_mode'") == 1 ]]
+runuser -u www-data -- php /var/www/glpi/bin/console maintenance:disable --no-interaction
+systemctl is-active --quiet apache2
+systemctl is-active --quiet glpi-cron.timer
 
 # Validate the certificate against its actual generated trust anchor, even though
 # it is self-signed.
