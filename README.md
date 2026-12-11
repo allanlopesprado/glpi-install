@@ -18,7 +18,7 @@ O servidor precisa usar `systemd`, ter acesso aos repositórios APT e às fontes
 
 ## Instalação
 
-Clone o repositório completo: o arquivo `lib/glpi-admin.php` faz parte do instalador. Baixar apenas `glpi-install.sh` não é suficiente.
+Clone o repositório completo: os arquivos de `lib/`, incluindo `glpi-admin.php` e `verify-login.py`, fazem parte do instalador. Baixar apenas `glpi-install.sh` não é suficiente.
 
 ```bash
 sudo apt-get update
@@ -125,13 +125,13 @@ Somente `/var/www/glpi/public` é publicado pelo Apache. Código e configuraçã
 sudo bash glpi-install.sh --verify
 ```
 
-A verificação deve terminar com sucesso antes de considerar a entrega concluída. O instalador verifica requisitos do GLPI, banco, configuração dos serviços, resposta da aplicação e HTTPS. Falhas produzem código de saída diferente de zero; o relatório e o log ajudam a localizar o problema.
+A verificação deve terminar com sucesso antes de considerar a entrega concluída. O instalador verifica requisitos do GLPI, banco, configuração dos serviços, resposta da aplicação e HTTPS. Na instalação inicial, confirma também o login administrativo com a senha configurada, cookies de sessão e proteção CSRF. `--verify` não reutiliza a senha inicial, pois ela pode ter sido alterada: verifica a página de acesso e a proteção das contas no banco. Falhas produzem código de saída diferente de zero; o relatório e o log ajudam a localizar o problema.
 
 As ações automáticas do GLPI são executadas por agendamento do `systemd`. A disponibilidade de SMTP, LDAP/Active Directory e integrações externas depende dos respectivos endereços e credenciais e precisa ser configurada conforme o ambiente.
 
 ## Backup
 
-Um agendamento diário, às 03:00 no fuso horário do sistema operacional, com variação de até 15 minutos, mantém backups locais do banco, configuração, dados e marketplace em `/var/backups/glpi`, com retenção de aproximadamente sete dias e acesso restrito a root. A configuração inclui a chave de criptografia necessária para recuperar informações protegidas do GLPI. O GLPI entra em modo de manutenção durante o backup; a duração depende do volume de dados. A primeira cópia é criada e conferida durante a instalação.
+Um agendamento diário, às 03:00 no fuso horário do sistema operacional, com variação de até 15 minutos, mantém backups locais do banco, configuração, dados e marketplace em `/var/backups/glpi`, com retenção de aproximadamente sete dias e acesso restrito a root. A configuração inclui a chave de criptografia necessária para recuperar informações protegidas do GLPI. O GLPI entra em modo de manutenção durante o backup; a duração depende do volume de dados. A primeira cópia é criada durante a instalação.
 
 **Backup no mesmo servidor não protege contra perda do servidor.** Copie os arquivos para outro equipamento ou serviço, aplique proteção adequada aos dados e teste a restauração. Evite alterações externas no banco e nos arquivos durante a cópia. Para operações críticas, teste a consistência da restauração e considere snapshots coordenados com a aplicação.
 

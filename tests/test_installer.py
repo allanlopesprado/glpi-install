@@ -180,5 +180,83 @@ class ArchiveTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, repr(kind))
 
 
+class RuntimePlanningTests(unittest.TestCase):
+    """Use actual upstream requirement snippets with local APT responses."""
+
+    def plan(self, release="12.0.3", php="8.4", database="1:10.11.14-0+deb12u2",
+             os_id="debian", os_version="13", release_dir=None):
+        fixture = release_dir or (ROOT / "tests" / "fixtures" / "releases" / release)
+        return bash(
+            '''
+            RELEASE_DIR=$1; GLPI_VERSION=$2; ID=$3; VERSION_ID=$4
+            TEST_PHP=$5; TEST_DB=$6
+            apt-cache() {
+                case "$1:$2" in
+                    depends:php-fpm)
+                        printf 'php-fpm\\n  Depends: php%s-fpm\\n' "$TEST_PHP";;
+                    policy:mariadb-server)
+                        printf 'mariadb-server:\\n  Installed: (none)\\n  Candidate: %s\\n' "$TEST_DB";;
+                    *) return 2;;
+                esac
+            }
+            plan_runtime
+            printf 'RESULT:%s|%s|%s|%s\\n' "$PHP_VERSION" "$PHP_MIN" "$PHP_MAX" "$DB_MIN"
+            ''',
+            str(fixture), release, os_id, os_version, php, database,
+        )
+
+    def test_glpi12_reads_actual_php_and_mariadb_requirements(self):
+        result = self.plan()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("RESULT:8.4|8.3|8.6|10.11", result.stdout)
+
+    def test_glpi12_php_minimum_and_maximum_are_inclusive(self):
+        for php in ("8.3", "8.6"):
+            with self.subTest(php=php):
+                result = self.plan(php=php)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_debian12_php82_cannot_install_glpi12(self):
+        result = self.plan(php="8.2", os_version="12")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requer PHP", result.stderr)
+        self.assertIn("8.2", result.stderr)
+
+    def test_php_newer_than_the_release_supports_is_rejected(self):
+        result = self.plan(php="8.7")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requer PHP", result.stderr)
+
+    def test_glpi12_rejects_old_mariadb_even_with_compatible_php(self):
+        result = self.plan(database="1:10.6.24-0ubuntu0.22.04.1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MariaDB", result.stderr)
+        self.assertIn("10.11", result.stderr)
+
+    def test_glpi11_accepts_debian12_native_runtime(self):
+        result = self.plan(release="11.0.14", php="8.2", database="1:10.11.14-0+deb12u2",
+                           os_version="12")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("RESULT:8.2|8.2|8.6|10.6", result.stdout)
+
+    def test_glpi11_mariadb_minimum_is_read_from_its_own_release(self):
+        result = self.plan(release="11.0.14", php="8.2", database="1:10.6.24-0ubuntu0.22.04.1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.plan(release="11.0.14", php="8.2", database="10.5.29-MariaDB")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("10.6", result.stderr)
+
+    def test_missing_mariadb_candidate_is_rejected(self):
+        result = self.plan(database="(none)")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MariaDB", result.stderr)
+
+    def test_unknown_upstream_layout_stops_instead_of_guessing(self):
+        with tempfile.TemporaryDirectory() as unknown_release:
+            result = self.plan(release_dir=unknown_release)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Layout de requisitos desconhecido", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

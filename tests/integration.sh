@@ -22,11 +22,16 @@ if [[ $(. /etc/os-release; printf '%s:%s' "$ID" "$VERSION_ID") == debian:12 ]]; 
     negative_log=$(mktemp)
     if GLPI_VERSION=latest bash glpi-install.sh --check >"$negative_log" 2>&1; then
         printf 'Debian 12 unexpectedly accepted the latest incompatible release.\n' >&2
+        cat "$negative_log" >&2
         exit 1
     fi
     # Ensure it rejected actual runtime incompatibility, rather than a network
     # error or another unrelated failure that happens to produce a nonzero code.
-    grep -q 'requer PHP' "$negative_log"
+    if ! grep -q 'requer PHP' "$negative_log"; then
+        printf 'Debian 12 pre-flight failed for an unexpected reason:\n' >&2
+        cat "$negative_log" >&2
+        exit 1
+    fi
     rm "$negative_log"
 fi
 bash glpi-install.sh --check

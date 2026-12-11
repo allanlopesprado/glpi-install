@@ -41,6 +41,13 @@ cleanup() {
     [[ -z "$TMP_DIR" ]] || rm -rf -- "$TMP_DIR"
     unset DB_PASSWORD ADMIN_PASSWORD GLPI_DB_PASSWORD GLPI_ADMIN_PASSWORD
     if (( rc != 0 && INSTALL_STARTED )); then
+        if [[ -d "$STATE_DIR" ]] && command -v python3 >/dev/null; then
+            python3 - "$STATE_DIR/report.json" <<'PY'
+import datetime,json,sys
+with open(sys.argv[1],'w') as f:
+    json.dump({'status':'failed','checked_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'log':'/var/log/glpi-installer.log'},f,indent=2)
+PY
+        fi
         warn 'Instalação incompleta. Consulte /var/log/glpi-installer.log. Os dados não foram apagados; não execute uma reinstalação por cima.'
     fi
     exit "$rc"
@@ -114,7 +121,7 @@ check_fresh_install() {
     fi
     [[ $(df -Pk /var | awk 'END {print $4}') -ge 5242880 ]] || fatal 'Reserve pelo menos 5 GiB livres em /var.'
     [[ $(awk '/MemTotal/ {print $2}' /proc/meminfo) -ge 1900000 ]] || fatal 'Reserve pelo menos 2 GiB de RAM.'
-    [[ -f "$SCRIPT_DIR/lib/glpi-admin.php" ]] || fatal 'Clone o repositório completo; lib/glpi-admin.php ausente.'
+    [[ -f "$SCRIPT_DIR/lib/glpi-admin.php" && -f "$SCRIPT_DIR/lib/verify-login.py" ]] || fatal 'Clone o repositório completo; helpers lib/ ausentes.'
 }
 bootstrap() {
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
@@ -223,9 +230,10 @@ collect_configuration() {
         *) fatal 'GLPI_TLS_MODE inválido.';;
     esac
     DB_PASSWORD=${DB_PASSWORD:-$(openssl rand -hex 24)}
-    ADMIN_PASSWORD=${ADMIN_PASSWORD:-$(openssl rand -hex 24)}
+    ADMIN_PASSWORD=${ADMIN_PASSWORD:-$(openssl rand -hex 24)Aa1!}
     [[ ${#DB_PASSWORD} -ge 20 && ${#ADMIN_PASSWORD} -ge 20 ]] || fatal 'Senhas fornecidas precisam ter pelo menos 20 caracteres.'
     if [[ "$DB_PASSWORD$ADMIN_PASSWORD" =~ [[:cntrl:]] ]]; then fatal 'Senha contém caracteres de controle.'; fi
+    printf '%s' "$ADMIN_PASSWORD" | python3 -c 'import sys; p=sys.stdin.buffer.read(); sys.exit(0 if len(p)<=72 and any(65<=c<=90 for c in p) and any(97<=c<=122 for c in p) and any(48<=c<=57 for c in p) and any(c in b"!@#$%^&*()_+-=[]{};:,.<>?/|~`" for c in p) else 1)' || fatal 'Senha administrativa: máximo 72 bytes e precisa de maiúscula, minúscula, número e símbolo.'
 }
 install_packages() {
     local packages=(apache2 mariadb-server mariadb-client tzdata logrotate openssl iproute2 util-linux tar gzip
@@ -243,6 +251,7 @@ setup_directories() {
     install -d -m 0700 "$STATE_DIR" "$SETTINGS_DIR" "$BACKUP_DIR"
     install -d -m 0755 "$TOOLS_DIR"
     install -m 0644 "$SCRIPT_DIR/lib/glpi-admin.php" "$TOOLS_DIR/glpi-admin.php"
+    install -m 0644 "$SCRIPT_DIR/lib/verify-login.py" "$TOOLS_DIR/verify-login.py"
     install -d -o root -g www-data -m 0750 "$GLPI_DIR"
     cp -a "$RELEASE_DIR/." "$GLPI_DIR/"
     install -d -o www-data -g www-data -m 0750 "$GLPI_CONFIG_DIR" "$GLPI_VAR_DIR" "$GLPI_LOG_DIR"
@@ -311,7 +320,16 @@ EOF
     systemctl restart "php$PHP_VERSION-fpm"
 }
 setup_database() {
+    cat > /etc/mysql/mariadb.conf.d/60-glpi.cnf <<'EOF'
+[mariadb]
+bind-address = 127.0.0.1
+local_infile = 0
+character-set-server = utf8mb4
+collation-server = utf8mb4_unicode_ci
+max_allowed_packet = 64M
+EOF
     systemctl enable --now mariadb
+    systemctl restart mariadb
     mariadb --protocol=socket -uroot -Nse 'SELECT 1' >/dev/null || fatal 'MariaDB root/socket indisponível.'
     local existing escaped
     existing=$(mariadb -uroot -Nse "SELECT (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='$DB_NAME') + (SELECT COUNT(*) FROM mysql.user WHERE User='$DB_USER');")
@@ -389,6 +407,8 @@ setup_tls() {
 }
 setup_apache() {
     a2enmod proxy_fcgi setenvif rewrite ssl headers
+    printf 'ServerTokens Prod\nServerSignature Off\nTraceEnable Off\n' > /etc/apache2/conf-available/glpi-security.conf
+    a2enconf glpi-security
     cat > /etc/apache2/sites-available/glpi.conf <<EOF
 <VirtualHost *:80>
     ServerName $SERVER_NAME
@@ -435,6 +455,13 @@ EOF
     systemctl enable --now apache2
     systemctl restart apache2
 }
+verify_initial_login() {
+    local ca_file=''
+    [[ "$TLS_MODE" != self-signed ]] || ca_file="$SETTINGS_DIR/tls/fullchain.pem"
+    printf '%s\n%s\n%s\n' "$SERVER_NAME" "$ADMIN_PASSWORD" "$ca_file" | \
+        python3 -c 'import json,sys; x=sys.stdin.read().split("\n"); print(json.dumps({"server_name":x[0],"password":x[1],"ca_file":x[2] or None}))' | \
+        python3 "$TOOLS_DIR/verify-login.py"
+}
 setup_jobs() {
     cat > /etc/systemd/system/glpi-cron.service <<EOF
 [Unit]
@@ -470,19 +497,39 @@ flock -n 8 || exit 0
 install -d -m 0700 $BACKUP_DIR
 work=\$(mktemp -d $BACKUP_DIR/.incomplete.XXXXXXXX)
 maintenance=0
+cron_was_active=0
+apache_was_active=0
 cleanup() {
     rc=\$?
     if ((maintenance)); then
         cd $GLPI_DIR
         runuser -u www-data -- $PHP_BIN bin/console maintenance:disable --no-interaction || rc=1
     fi
+    if ((apache_was_active)); then systemctl start apache2 || rc=1; fi
+    if ((cron_was_active)); then systemctl start glpi-cron.timer || rc=1; fi
     rm -rf -- "\$work"
     exit "\$rc"
 }
 trap cleanup EXIT
 cd $GLPI_DIR
-runuser -u www-data -- $PHP_BIN bin/console maintenance:enable --no-interaction
-maintenance=1
+if systemctl is-active --quiet glpi-cron.timer; then
+    cron_was_active=1
+    systemctl stop glpi-cron.timer
+fi
+for attempt in {1..900}; do
+    if ! systemctl is-active --quiet glpi-cron.service; then break; fi
+    sleep 1
+done
+if systemctl is-active --quiet glpi-cron.service; then exit 1; fi
+existing_maintenance=\$(mariadb -uroot -Nse "SELECT value FROM $DB_NAME.glpi_configs WHERE context='core' AND name='maintenance_mode';")
+if [[ "\$existing_maintenance" != 1 ]]; then
+    runuser -u www-data -- $PHP_BIN bin/console maintenance:enable --no-interaction
+    maintenance=1
+fi
+if systemctl is-active --quiet apache2; then
+    apache_was_active=1
+    systemctl stop apache2
+fi
 mariadb-dump --protocol=socket -uroot --single-transaction --quick --routines --triggers --hex-blob $DB_NAME > "\$work/database.sql"
 tar -czf "\$work/files.tgz" -- $GLPI_CONFIG_DIR $GLPI_VAR_DIR $GLPI_DIR/marketplace
 printf 'GLPI=%s\\nDate=%s\\n' $GLPI_VERSION "\$(date -Is)" > "\$work/metadata.txt"
@@ -560,6 +607,7 @@ PY
 }
 verify_installation() {
     local service status
+    rm -f -- "$STATE_DIR/report.json"
     apache2ctl configtest
     "/usr/sbin/php-fpm$PHP_VERSION" --test
     for service in apache2 mariadb "php$PHP_VERSION-fpm" glpi-cron.timer glpi-backup.timer; do
@@ -573,7 +621,7 @@ verify_installation() {
     [[ "$status" == 301 || "$status" == 302 ]] || fatal 'Redirecionamento HTTP para HTTPS falhou.'
     local tls_args=()
     [[ "$TLS_MODE" != self-signed ]] || tls_args+=(--cacert "$SETTINGS_DIR/tls/fullchain.pem")
-    curl -fsS --noproxy '*' "${tls_args[@]}" --resolve "$SERVER_NAME:443:127.0.0.1" "https://$SERVER_NAME/" -o "$TMP_DIR/login.html"
+    curl -fsSL --max-redirs 5 --proto-redir '=https' --max-time 30 --noproxy '*' "${tls_args[@]}" --resolve "$SERVER_NAME:443:127.0.0.1" "https://$SERVER_NAME/" -o "$TMP_DIR/login.html"
     python3 - "$TMP_DIR/login.html" <<'PY'
 import sys
 s=open(sys.argv[1]).read()
@@ -587,6 +635,9 @@ PY
     [[ $(stat -c '%a' "$CREDENTIALS_FILE") == 600 ]] || fatal 'Permissões inseguras no arquivo de credenciais.'
     [[ ! -e "$GLPI_DIR/install/install.php" ]] || fatal 'Instalador web ainda presente.'
     [[ -n $(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'backup-*' -print -quit) ]] || fatal 'Backup inicial ausente.'
+    local latest_backup
+    latest_backup=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'backup-*' | sort | tail -1)
+    (cd "$latest_backup" && sha256sum --check --status SHA256SUMS && gzip -t files.tgz) || fatal 'Integridade do backup local reprovada.'
     python3 - "$STATE_DIR/report.json" "$GLPI_VERSION" "$SERVER_NAME" "$TLS_MODE" <<'PY'
 import datetime,json,sys
 with open(sys.argv[1],'w') as f: json.dump({'status':'success','verified_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'glpi_version':sys.argv[2],'url':'https://'+sys.argv[3],'tls_mode':sys.argv[4],'checks':['services','php-fpm','requirements','accounts','schema','https-login','sensitive-paths','backup']},f,indent=2)
@@ -640,6 +691,7 @@ main() {
     setup_apache
     setup_jobs
     save_state
+    verify_initial_login
     verify_installation
     printf '\nCredenciais: %s (somente root). Relatório: %s/report.json\n' "$CREDENTIALS_FILE" "$STATE_DIR"
     [[ "$TLS_MODE" != self-signed ]] || warn 'HTTPS usa certificado autoassinado: o navegador exibirá aviso de confiança. Para certificado público, use letsencrypt com DNS público ou provided.'
