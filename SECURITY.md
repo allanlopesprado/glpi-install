@@ -1,22 +1,26 @@
-# Security Policy
+# Política de segurança
 
-**⚠️ Please never use standard issues to report security problems; vulnerabilities are published once a fix release is available. ⚠️**
+## Relatar uma vulnerabilidade
 
-If you found a security issue, please contact us by:
+Não publique senhas, chaves, dumps ou detalhes de exploração em issues públicas.
 
-- the [github security advisories page](https://github.com/allanlopesprado/backup-glpi/security/advisories)
+Use a área de [segurança deste repositório](https://github.com/allanlopesprado/glpi-install/security/advisories) e a opção de relato privado, quando disponível. Caso essa opção não esteja habilitada, abra uma issue contendo somente um pedido de canal privado, sem detalhes da vulnerabilidade.
 
-You should provide us all details about the issue and the way to reproduce it.
-You may also provide a script that can be used to check the issue exists.
+O relato deve incluir a revisão do instalador, sistema operacional, versão do GLPI, impacto e passos mínimos de reprodução. Remova segredos dos logs e dos exemplos. O mantenedor avaliará o relato; este projeto não estabelece prazo contratual de resposta ou correção.
 
-Once the report will be handled, and if the issue is not yet fixed (or in progress)
-we'll add it to the GitHub security tab, and add you as observer. Meanwhile,
-you will reserve a CVE for the issue.
+## Escopo de manutenção
 
-Thank you for improving the security of glpi-agent.
+As correções do instalador são destinadas à revisão atual da branch `main`. Consulte o README para a matriz de sistemas operacionais. Versões antigas do instalador podem conter verificações ou dependências que deixaram de ser compatíveis com os releases atuais do GLPI.
 
-## Supported Versions
+Vulnerabilidades do GLPI, PHP, Apache, MariaDB ou do sistema operacional também devem ser encaminhadas ao respectivo projeto. Consulte os [avisos oficiais do GLPI](https://github.com/glpi-project/glpi/security/advisories).
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.x     | :heavy_check_mark: |
+## Controles e limites
+
+- O instalador exige privilégios administrativos e destina-se a um servidor dedicado para instalação nova.
+- O pacote do GLPI vem do release oficial e sua integridade é verificada antes da instalação. Uma falha de validação interrompe a execução.
+- HTTPS é configurado por padrão. Certificados autoassinados criptografam a conexão, mas precisam ser confiados explicitamente pelos clientes; para uso público, prefira uma autoridade confiável.
+- Credenciais, chaves e backups são dados sensíveis. O arquivo inicial de credenciais e o log do instalador possuem acesso restrito; configuração e backups também devem permanecer protegidos.
+- Backups locais precisam de cópia externa e teste de restauração. Não exponha seus arquivos por HTTP nem os envie em issues.
+- O instalador não mantém GLPI, sistema operacional e integrações externos permanentemente atualizados. A administração do ambiente continua responsável por atualizações, renovação de certificados fornecidos, monitoramento, acesso à rede e recuperação de desastres.
+
+Não execute uma revisão desconhecida de um script com `root`. Revise o código e utilize uma revisão identificada quando precisar reproduzir uma implantação.
