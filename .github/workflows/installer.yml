@@ -1,0 +1,61 @@
+name: Installer validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Re-check the latest upstream release every Monday, without updating hosts.
+    - cron: '17 7 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install validation tools
+        run: sudo apt-get update && sudo apt-get install -y shellcheck jq php-cli
+      - name: Bash syntax and lint
+        run: |
+          for script in glpi-install.sh tests/integration.sh tests/run-integration.sh; do
+            bash -n "$script"
+          done
+          shellcheck glpi-install.sh tests/integration.sh tests/run-integration.sh
+          php -l lib/glpi-admin.php
+      - name: Offline regression suite
+        run: python3 -m unittest discover -s tests -v
+
+  integration:
+    needs: validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian:13
+            release: latest
+          - distro: ubuntu:24.04
+            release: latest
+          - distro: debian:12
+            release: 11.0.14
+    name: Install ${{ matrix.distro }} / GLPI ${{ matrix.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and verify in disposable systemd container
+        env:
+          TEST_DISTRO: ${{ matrix.distro }}
+          TEST_RELEASE: ${{ matrix.release }}
+        run: bash tests/run-integration.sh "$TEST_DISTRO" "$TEST_RELEASE"

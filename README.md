@@ -1,78 +1,164 @@
-## GLPI Installation Script for Debian
-This script automates the installation and configuration of GLPI on Debian servers with Apache and MariaDB. It simplifies the setup process by performing all necessary tasks, including configuring PHP, setting up the database, and configuring GLPI with Apache.
+# Instalador automático do GLPI
 
-## Prerequisites
-Ensure your Debian server meets the following requirements:
+Instalação nova do GLPI com Apache, PHP-FPM, MariaDB e HTTPS, preparada para execução interativa ou sem perguntas. O instalador consulta a versão estável oficial, verifica o pacote e confronta os requisitos dessa versão com o sistema antes de concluir a instalação.
 
-- Debian 10 (Buster) or higher
-- Apache
-- MariaDB
-- PHP (version detected automatically)
+**Use um servidor dedicado e recém-instalado.** O projeto não atualiza o sistema operacional, não migra bancos existentes e não substitui uma instalação anterior do GLPI.
 
-## Installation Steps
+## Sistemas operacionais
 
-**1. Clone the Repository:**
+| Sistema | Uso |
+| --- | --- |
+| Debian 13 | Recomendado para instalar a versão estável mais recente. |
+| Ubuntu Server 24.04 LTS | Suportado, sujeito aos requisitos do release selecionado. |
+| Debian 12 | Somente para releases compatíveis com o PHP disponível nos repositórios. A versão mais recente pode exigir um sistema mais novo. |
 
-```
-git clone https://github.com/allanlopesprado/glpi-install
+A aceitação do sistema operacional não garante compatibilidade com toda versão futura do GLPI. Os requisitos são obtidos do pacote selecionado; uma incompatibilidade interrompe a instalação com a indicação do requisito e do sistema recomendado. O instalador não adiciona repositórios PHP externos nem escolhe silenciosamente uma versão antiga do GLPI.
+
+O servidor precisa usar `systemd`, ter acesso aos repositórios APT e às fontes oficiais do GLPI no GitHub. Prepare o nome DNS ou IP que os usuários utilizarão. Para Let's Encrypt, também são necessários DNS público correto e acesso externo à porta 80 durante a emissão e renovação.
+
+## Instalação
+
+Clone o repositório completo: o arquivo `lib/glpi-admin.php` faz parte do instalador. Baixar apenas `glpi-install.sh` não é suficiente.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git ca-certificates curl python3
+git clone https://github.com/allanlopesprado/glpi-install.git
 cd glpi-install
 ```
 
-**2. Make the Script Executable:**
+Confira a compatibilidade antes de instalar:
 
-```
-chmod +x glpi-install.sh
-```
-
-**3. Run the Script:**
-
-```
-sudo ./glpi-install.sh
+```bash
+sudo bash glpi-install.sh --check
 ```
 
-**4. Follow the On-Screen Prompts:**
+`--check` precisa de root, `curl` e `python3`. Consulta o release oficial, baixa e verifica o pacote em uma pasta temporária e verifica os candidatos disponíveis no cache local do APT. Cria apenas os arquivos temporários e o bloqueio de execução; não instala pacotes, não executa `apt-get update` e não configura serviços. Se o cache APT estiver ausente ou desatualizado, atualize-o e repita a verificação.
 
-The script will prompt for database passwords and display progress information. Enter the required information as prompted.
+Instalação interativa:
 
-## GLPI Configuration
-During the installation, the script sets up GLPI with the following database configuration:
-
-```
-- SQL Server: localhost
-- SQL User: glpi
-- SQL Password: your password
-```
-**The password you provided when the script prompted for the GLPI database user during execution.**
-
-
-## Post-Installation
-**1. Access the GLPI Web Interface:**
-After the installation completes, you can access GLPI at:
-
-```
-http://<YOUR_LOCAL_IP>
+```bash
+sudo bash glpi-install.sh
 ```
 
-**2. Remove Installation Script for Security:**
-For security reasons, please remove the installation script file install/install.php from your server. This file is no longer needed and should be deleted to prevent unauthorized access.
+Instalação sem perguntas, com senhas geradas automaticamente:
 
-Run the following command to remove the file:
-
-```
-rm -rf /var/www/html/glpi/install/install.php
+```bash
+sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
+  bash glpi-install.sh --non-interactive
 ```
 
-## Customization
-- **Script Configuration:** You can modify the script to adjust paths or configurations according to your environment.
-- **GLPI Directory:** By default, GLPI will be installed in /var/www/html/glpi. Adjust this path in the script if needed.
+Informe o nome de acesso explicitamente em instalações automatizadas. Na ausência dele, o instalador tenta detectar o IP do servidor; confirme se esse IP é acessível pelos usuários.
 
-## Troubleshooting
-- **Error Messages:** The script provides error messages for common issues such as missing files or failed operations.
-- **Logs:** Check the Apache and GLPI logs for additional information if you encounter problems.
+Ao finalizar, acesse `https://glpi.exemplo.com.br` e consulte as credenciais no próprio servidor:
 
-## License
+```bash
+sudo cat /root/glpi-credentials.txt
+```
 
-[![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
+O arquivo contém dados sensíveis e tem permissão `0600`. Guarde a senha em um gerenciador seguro. As contas iniciais são tratadas automaticamente; não utilize a senha pública `glpi` como credencial de produção.
 
-This software is licensed under the terms of GPLv2+, see LICENSE file for
-details.
+## HTTPS
+
+O padrão é HTTPS com certificado autoassinado e redirecionamento do HTTP. **O navegador exibirá um aviso de confiança**, pois uma autoridade pública não emitiu esse certificado. Para uso público, utilize um certificado confiável.
+
+### Let's Encrypt
+
+```bash
+sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
+  GLPI_TLS_MODE=letsencrypt \
+  GLPI_ACME_EMAIL=infra@exemplo.com.br \
+  bash glpi-install.sh --non-interactive
+```
+
+Este modo solicita um certificado público. O domínio deve apontar para o servidor e a validação HTTP deve ser alcançável. O instalador configura a renovação; mantenha as condições de validação funcionando.
+
+### Certificado existente
+
+```bash
+sudo env GLPI_SERVER_NAME=glpi.exemplo.com.br \
+  GLPI_TLS_MODE=provided \
+  GLPI_TLS_CERT=/root/certificados/fullchain.pem \
+  GLPI_TLS_KEY=/root/certificados/privkey.pem \
+  bash glpi-install.sh --non-interactive
+```
+
+Forneça um certificado válido para o nome de acesso, com a cadeia intermediária, e a chave privada correspondente. A renovação de certificados fornecidos é responsabilidade da administração do servidor.
+
+## Configuração
+
+| Variável | Padrão ou finalidade |
+| --- | --- |
+| `GLPI_VERSION` | Último release estável oficial. Pode receber uma versão explícita, como `12.0.3`, para uma instalação reproduzível. |
+| `GLPI_SERVER_NAME` | Nome DNS ou IP para acesso e certificado. |
+| `GLPI_TLS_MODE` | `self-signed`, `provided` ou `letsencrypt`; padrão `self-signed`. |
+| `GLPI_TLS_CERT` | Caminho do certificado/cadeia em modo `provided`. |
+| `GLPI_TLS_KEY` | Caminho da chave privada em modo `provided`. |
+| `GLPI_ACME_EMAIL` | E-mail de contato em modo `letsencrypt`. |
+| `GLPI_TIMEZONE` | `America/Sao_Paulo`. |
+| `GLPI_LANGUAGE` | `pt_BR`. |
+| `GLPI_DB_NAME` | `glpi`. |
+| `GLPI_DB_USER` | `glpi`. |
+| `GLPI_DB_PASSWORD` | Senha do banco; gerada quando não informada. |
+| `GLPI_ADMIN_PASSWORD` | Senha administrativa; gerada quando não informada. |
+
+Prefira a geração de senhas pelo instalador. Senhas fornecidas precisam ter pelo menos 20 caracteres, sem quebras de linha. Senhas digitadas diretamente em comandos podem permanecer no histórico do shell ou nos registros da ferramenta de automação.
+
+Os diretórios são separados para reduzir a exposição de dados:
+
+| Conteúdo | Caminho padrão |
+| --- | --- |
+| Código e arquivos públicos | `/var/www/glpi` |
+| Configuração e chave de criptografia | `/etc/glpi` |
+| Dados e anexos | `/var/lib/glpi/files` |
+| Logs do GLPI | `/var/log/glpi` |
+| Credenciais iniciais | `/root/glpi-credentials.txt` |
+| Relatório da instalação | `/var/lib/glpi-installer/report.json` |
+| Log do instalador | `/var/log/glpi-installer.log` |
+| Backups locais | `/var/backups/glpi` |
+
+Somente `/var/www/glpi/public` é publicado pelo Apache. Código e configuração recebem permissões distintas dos diretórios que o GLPI precisa escrever. Alterações dos paths pelas variáveis `GLPI_DIR`, `GLPI_CONFIG_DIR`, `GLPI_VAR_DIR` e `GLPI_LOG_DIR` passam por validação; caminhos inseguros ou conflitantes são recusados.
+
+## Verificação após instalar
+
+```bash
+sudo bash glpi-install.sh --verify
+```
+
+A verificação deve terminar com sucesso antes de considerar a entrega concluída. O instalador verifica requisitos do GLPI, banco, configuração dos serviços, resposta da aplicação e HTTPS. Falhas produzem código de saída diferente de zero; o relatório e o log ajudam a localizar o problema.
+
+As ações automáticas do GLPI são executadas por agendamento do `systemd`. A disponibilidade de SMTP, LDAP/Active Directory e integrações externas depende dos respectivos endereços e credenciais e precisa ser configurada conforme o ambiente.
+
+## Backup
+
+Um agendamento diário, às 03:00 no fuso horário do sistema operacional, com variação de até 15 minutos, mantém backups locais do banco, configuração, dados e marketplace em `/var/backups/glpi`, com retenção de aproximadamente sete dias e acesso restrito a root. A configuração inclui a chave de criptografia necessária para recuperar informações protegidas do GLPI. O GLPI entra em modo de manutenção durante o backup; a duração depende do volume de dados. A primeira cópia é criada e conferida durante a instalação.
+
+**Backup no mesmo servidor não protege contra perda do servidor.** Copie os arquivos para outro equipamento ou serviço, aplique proteção adequada aos dados e teste a restauração. Evite alterações externas no banco e nos arquivos durante a cópia. Para operações críticas, teste a consistência da restauração e considere snapshots coordenados com a aplicação.
+
+O projeto não executa restauração automática sobre ambientes existentes. Para recuperar uma instalação, preserve os originais e valide banco, arquivos e chave de criptografia em um ambiente isolado.
+
+## Atualizações e falhas
+
+A seleção da última versão ocorre **a cada nova instalação**. Nenhuma atualização automática do GLPI ou do sistema operacional é aplicada depois da entrega. Atualizações exigem backup, análise dos requisitos e procedimento próprio.
+
+Se uma execução falhar, consulte `/var/log/glpi-installer.log` e o relatório antes de repetir. O instalador preserva dados existentes e pode recusar uma segunda instalação sobre recursos parcialmente criados. Não remova bancos ou diretórios para contornar a proteção sem conferir seu conteúdo.
+
+Mudanças de firewall externo, NAT e DNS não podem ser deduzidas pelo instalador. Libere os acessos necessários na infraestrutura e confirme o acesso a partir da rede dos usuários.
+
+## Testes e fontes
+
+Os testes do repositório cobrem validações do instalador e a instalação em sistemas da matriz de integração. Consulte o resultado das execuções em [GitHub Actions](https://github.com/allanlopesprado/glpi-install/actions); a existência do workflow não comprova que uma execução passou. A opção `--verify` valida o servidor de destino.
+
+As fontes oficiais utilizadas são:
+
+- [Releases e pacote oficial do GLPI](https://github.com/glpi-project/glpi/releases/latest).
+- [Código do GLPI: requisitos e comandos da versão selecionada](https://github.com/glpi-project/glpi).
+- [Pré-requisitos e configuração do Apache](https://glpi-install.readthedocs.io/en/latest/prerequisites.html).
+- [Instalação e separação dos diretórios](https://glpi-install.readthedocs.io/en/latest/install/index.html).
+- [Ferramentas de linha de comando](https://glpi-install.readthedocs.io/en/latest/command-line.html).
+
+As páginas de documentação podem descrever uma linha anterior do GLPI. Por isso, os requisitos do pacote oficial selecionado e as verificações do próprio GLPI prevalecem sobre números fixados neste README.
+
+## Licença
+
+GNU GPL versão 2 ou posterior. Consulte [LICENSE.md](LICENSE.md).
